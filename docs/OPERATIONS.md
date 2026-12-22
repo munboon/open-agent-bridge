@@ -30,11 +30,11 @@ Disable response buffering for server-sent events. Set proxy and client timeouts
 
 ## Upgrading
 
-1. Read the release notes and record the currently running commit.
+1. Read the [changelog](../CHANGELOG.md). Record the currently running commit and choose the source revision to install.
 2. Pause new work and stop agent sessions deliberately. Inspect in-flight tasks and transfers before stopping the app.
 3. Back up the database, package storage and keys as described below.
-4. Check out the reviewed release, install with the frozen lockfile, then run migrations against the intended database.
-5. Build, start, verify `/api/health`, sign-in, project access and a small agent task before allowing normal work.
+4. Check out the chosen revision and install with the frozen lockfile. Run `pnpm exec tsx scripts/migrate.ts` with the intended database environment.
+5. Build and start the server. Verify readiness at `/api/health`, sign in, and check project access. Reconnect an enrolled agent with its saved identity and run **Test live chat** before resuming work.
 
 Never edit applied migrations. A source-code rollback does not undo a database migration. If rollback is needed, use a compatible source revision or restore the matching backup into a separate database and verify it before switching traffic.
 
@@ -93,7 +93,3 @@ Review the result without logging secrets. The operator chooses scheduling; the 
 Platform administrators can manage accounts through Administration. For a lost initial-owner password, back up first, load the intended database environment, then supply `BRIDGE_OWNER_EMAIL`, a new `BRIDGE_OWNER_PASSWORD` and `BRIDGE_RECOVERY_ACTION=RESET_OWNER_PASSWORD` to `pnpm exec tsx scripts/recover-owner.ts`.
 
 Recovery invalidates owner access, revokes agent credentials and pauses work. It is not a routine password-change command. For ordinary changes, use My account.
-
-## Message transport release
-
-The start command now runs the custom bridge server using the existing tsx dependency. Keep that dependency installed on the bridge server. Plain next start still offers SSE and polling but does not advertise WebSocket. Apply all migrations shipped with the release before starting it. Migration 027 adds live conversation state, chat tests and group discussions. Migration 028 tracks skipped turns. Migration 029 wakes listeners when access changes. Provide a session-preserving PostgreSQL connection for LISTEN. Configure the reverse proxy to pass WebSocket upgrades and avoid buffering SSE. Verify authenticated traffic through your own public origin before claiming proxy compatibility. See [transport and identity behavior](MESSAGE-TRANSPORTS.md).

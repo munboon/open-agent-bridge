@@ -2,7 +2,7 @@
   {
     "name": "@better-auth/core",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://www.better-auth.com",
@@ -11,7 +11,7 @@
   {
     "name": "@better-auth/drizzle-adapter",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://www.better-auth.com/docs/adapters/drizzle",
@@ -20,7 +20,7 @@
   {
     "name": "@better-auth/kysely-adapter",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://www.better-auth.com/docs/adapters/kysely",
@@ -29,7 +29,7 @@
   {
     "name": "@better-auth/memory-adapter",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://www.better-auth.com",
@@ -38,7 +38,7 @@
   {
     "name": "@better-auth/mongo-adapter",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://www.better-auth.com/docs/adapters/mongodb",
@@ -47,7 +47,7 @@
   {
     "name": "@better-auth/prisma-adapter",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://www.better-auth.com/docs/adapters/prisma",
@@ -56,7 +56,7 @@
   {
     "name": "@better-auth/telemetry",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://www.better-auth.com",
@@ -66,7 +66,7 @@
     "name": "@better-auth/utils",
     "versions": [
       "0.4.2",
-      "0.5.0"
+      "0.5.3"
     ],
     "license": "MIT",
     "homepage": "https://github.com/better-auth/utils#readme",
@@ -148,7 +148,7 @@
   {
     "name": "@jridgewell/resolve-uri",
     "versions": [
-      "3.1.2"
+      "3.1.3"
     ],
     "license": "MIT",
     "homepage": "https://github.com/jridgewell/resolve-uri#readme",
@@ -175,7 +175,7 @@
   {
     "name": "@next/env",
     "versions": [
-      "16.3.6"
+      "16.4.5"
     ],
     "license": "MIT",
     "homepage": "https://github.com/vercel/next.js#readme",
@@ -184,7 +184,7 @@
   {
     "name": "@next/swc-linux-x64-gnu",
     "versions": [
-      "16.3.6"
+      "16.4.5"
     ],
     "license": "MIT",
     "homepage": "https://github.com/vercel/next.js#readme",
@@ -193,7 +193,7 @@
   {
     "name": "@noble/ciphers",
     "versions": [
-      "2.4.0"
+      "2.5.0"
     ],
     "license": "MIT",
     "homepage": "https://paulmillr.com/noble/",
@@ -202,7 +202,7 @@
   {
     "name": "@noble/hashes",
     "versions": [
-      "2.4.0"
+      "2.5.1"
     ],
     "license": "MIT",
     "homepage": "https://paulmillr.com/noble/",
@@ -211,7 +211,7 @@
   {
     "name": "@opentelemetry/semantic-conventions",
     "versions": [
-      "1.43.0"
+      "1.45.0"
     ],
     "license": "Apache-2.0",
     "homepage": "https://github.com/open-telemetry/opentelemetry-js/tree/main/semantic-conventions",
@@ -220,7 +220,7 @@
   {
     "name": "@oxc-project/types",
     "versions": [
-      "0.152.0"
+      "0.156.0"
     ],
     "license": "MIT",
     "homepage": "https://oxc.rs",
@@ -238,7 +238,7 @@
   {
     "name": "@rolldown/binding-linux-x64-gnu",
     "versions": [
-      "1.2.12"
+      "1.2.19"
     ],
     "license": "MIT",
     "homepage": "https://rolldown.rs/",
@@ -247,7 +247,7 @@
   {
     "name": "@rolldown/pluginutils",
     "versions": [
-      "1.0.1"
+      "1.1.2"
     ],
     "license": "MIT",
     "homepage": "https://github.com/rolldown/plugins/tree/main/packages/pluginutils#readme",
@@ -292,7 +292,7 @@
   {
     "name": "@types/estree",
     "versions": [
-      "1.0.9"
+      "1.0.11"
     ],
     "license": "MIT",
     "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/estree",
@@ -301,8 +301,8 @@
   {
     "name": "@types/node",
     "versions": [
-      "24.13.6",
-      "24.19.0"
+      "24.19.0",
+      "24.19.2"
     ],
     "license": "MIT",
     "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node",
@@ -347,7 +347,7 @@
   {
     "name": "@vitest/mocker",
     "versions": [
-      "5.0.2"
+      "5.0.5"
     ],
     "license": "MIT",
     "homepage": "https://github.com/vitest-dev/vitest/tree/main/packages/mocker",
@@ -356,7 +356,7 @@
   {
     "name": "@vitest/spy",
     "versions": [
-      "5.0.2"
+      "5.0.5"
     ],
     "license": "MIT",
     "homepage": "https://vitest.dev/api/mock",
@@ -383,7 +383,7 @@
   {
     "name": "baseline-browser-mapping",
     "versions": [
-      "2.11.21"
+      "2.11.38"
     ],
     "license": "Apache-2.0",
     "homepage": "https://github.com/web-platform-dx/baseline-browser-mapping#readme",
@@ -392,7 +392,7 @@
   {
     "name": "better-auth",
     "versions": [
-      "1.7.6"
+      "1.7.7"
     ],
     "license": "MIT",
     "homepage": "https://better-auth.com",
@@ -419,7 +419,7 @@
   {
     "name": "caniuse-lite",
     "versions": [
-      "1.0.30001810"
+      "1.0.30001826"
     ],
     "license": "CC-BY-4.0",
     "homepage": "https://github.com/browserslist/caniuse-lite#readme",
@@ -428,7 +428,7 @@
   {
     "name": "chai",
     "versions": [
-      "6.2.2"
+      "6.3.0"
     ],
     "license": "MIT",
     "homepage": "http://chaijs.com",
@@ -482,7 +482,7 @@
   {
     "name": "drizzle-orm",
     "versions": [
-      "0.45.2"
+      "0.45.4"
     ],
     "license": "Apache-2.0",
     "homepage": "https://orm.drizzle.team",
@@ -546,7 +546,7 @@
   {
     "name": "jose",
     "versions": [
-      "6.2.12"
+      "6.3.1"
     ],
     "license": "MIT",
     "homepage": "https://github.com/panva/jose",
@@ -555,7 +555,7 @@
   {
     "name": "kysely",
     "versions": [
-      "0.29.5"
+      "0.29.10"
     ],
     "license": "MIT",
     "homepage": "https://kysely.dev",
@@ -582,16 +582,15 @@
   {
     "name": "magic-string",
     "versions": [
-      "1.4.2"
+      "1.5.1"
     ],
     "license": "MIT",
-    "homepage": "https://github.com/Rich-Harris/magic-string#readme",
+    "homepage": "https://github.com/made-in-common/magic-string#readme",
     "author": "Rich Harris"
   },
   {
     "name": "nanoid",
     "versions": [
-      "3.3.18",
       "3.3.20"
     ],
     "license": "MIT",
@@ -601,7 +600,7 @@
   {
     "name": "nanostores",
     "versions": [
-      "1.5.3"
+      "1.5.5"
     ],
     "license": "MIT",
     "homepage": "https://github.com/nanostores/nanostores#readme",
@@ -610,7 +609,7 @@
   {
     "name": "next",
     "versions": [
-      "16.3.6"
+      "16.4.5"
     ],
     "license": "MIT",
     "homepage": "https://nextjs.org",
@@ -619,7 +618,7 @@
   {
     "name": "obug",
     "versions": [
-      "2.1.4"
+      "3.0.0"
     ],
     "license": "MIT",
     "homepage": "https://github.com/sxzz/obug#readme",
@@ -727,7 +726,7 @@
   {
     "name": "pino",
     "versions": [
-      "10.3.1"
+      "10.4.0"
     ],
     "license": "MIT",
     "homepage": "https://getpino.io",
@@ -755,7 +754,7 @@
     "name": "postcss",
     "versions": [
       "8.5.23",
-      "8.5.29"
+      "8.5.35"
     ],
     "license": "MIT",
     "homepage": "https://postcss.org/",
@@ -836,7 +835,6 @@
   {
     "name": "real-require",
     "versions": [
-      "0.2.0",
       "1.0.0"
     ],
     "license": "MIT",
@@ -855,7 +853,7 @@
   {
     "name": "rolldown",
     "versions": [
-      "1.2.12"
+      "1.2.19"
     ],
     "license": "MIT",
     "homepage": "https://rolldown.rs/",
@@ -891,7 +889,7 @@
   {
     "name": "semver",
     "versions": [
-      "7.8.5"
+      "7.8.6"
     ],
     "license": "ISC",
     "homepage": "https://github.com/npm/node-semver#readme",
@@ -900,7 +898,7 @@
   {
     "name": "set-cookie-parser",
     "versions": [
-      "3.1.2"
+      "3.2.3"
     ],
     "license": "MIT",
     "homepage": "https://github.com/nfriedly/set-cookie-parser",
@@ -936,7 +934,8 @@
   {
     "name": "source-map-js",
     "versions": [
-      "1.2.2"
+      "1.2.2",
+      "1.3.0"
     ],
     "license": "BSD-3-Clause",
     "homepage": "https://github.com/7rulnik/source-map-js",
@@ -963,7 +962,7 @@
   {
     "name": "std-env",
     "versions": [
-      "4.2.0"
+      "4.3.0"
     ],
     "license": "MIT",
     "homepage": "https://github.com/unjs/std-env#readme",
@@ -990,7 +989,7 @@
   {
     "name": "tinybench",
     "versions": [
-      "6.1.4"
+      "6.2.5"
     ],
     "license": "MIT",
     "homepage": "https://github.com/tinylibs/tinybench#readme",
@@ -999,7 +998,7 @@
   {
     "name": "tinyexec",
     "versions": [
-      "1.3.0"
+      "1.6.0"
     ],
     "license": "MIT",
     "homepage": "https://github.com/tinylibs/tinyexec#readme",
@@ -1017,7 +1016,7 @@
   {
     "name": "tslib",
     "versions": [
-      "2.8.1"
+      "2.9.1"
     ],
     "license": "0BSD",
     "homepage": "https://www.typescriptlang.org/",
@@ -1044,7 +1043,6 @@
   {
     "name": "undici-types",
     "versions": [
-      "7.18.2",
       "7.24.6"
     ],
     "license": "MIT",
@@ -1054,7 +1052,7 @@
   {
     "name": "vite",
     "versions": [
-      "8.2.2"
+      "8.2.6"
     ],
     "license": "MIT",
     "homepage": "https://vite.dev",
@@ -1063,7 +1061,7 @@
   {
     "name": "vitest",
     "versions": [
-      "5.0.2"
+      "5.0.5"
     ],
     "license": "MIT",
     "homepage": "https://vitest.dev",
@@ -1072,7 +1070,7 @@
   {
     "name": "why-is-node-running",
     "versions": [
-      "3.2.2"
+      "3.2.1"
     ],
     "license": "MIT",
     "homepage": "https://github.com/mafintosh/why-is-node-running",
@@ -1090,7 +1088,7 @@
   {
     "name": "zod",
     "versions": [
-      "4.6.5"
+      "4.6.6"
     ],
     "license": "MIT",
     "homepage": "https://zod.dev",

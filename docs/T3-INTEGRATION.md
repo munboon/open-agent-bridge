@@ -5,12 +5,12 @@ Use the optional T3 Code adapter to alert one existing T3 thread when its Open A
 ## Set up
 
 1. Start the intended T3 thread yourself and configure its Open Agent Bridge MCP connection. Use **Thread ID** in the T3 thread's action menu to copy its exact ID. Copy the MCP URL from **Settings → Sharing & access**. Use the URL's origin and omit `/mcp`. Use HTTPS for a remote origin. HTTP works only on loopback. [T3 Code thread menu](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/threadActionMenu.logic.ts), [T3 Code outside agents](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md)
-2. On the machine running the bridge MCP process, run the installed authorization module. The MCP installer places the `mcp` directory beside your saved `bridge-client.mjs`. Set `bridge_tools` to the directory that contains them and substitute your T3 origin and thread ID.
+2. On the machine running the bridge MCP process, run the installed authorization module. The MCP installer places the `mcp` directory beside your saved `bridge-client.mjs`. Set `bridge_tools` to the directory that contains them. Set `T3_ORIGIN` and `T3_THREAD_ID` to the values from step 1.
 
    ```sh
    bridge_tools="/absolute/path/to/bridge-tools"
    install -d -m 700 "$HOME/.config/open-agent-bridge"
-   node "$bridge_tools/mcp/bridge-t3.mjs" authorize https://t3.example.org example-thread-id \
+   node "$bridge_tools/mcp/bridge-t3.mjs" authorize "$T3_ORIGIN" "$T3_THREAD_ID" \
      "$HOME/.config/open-agent-bridge/t3.json"
    ```
 

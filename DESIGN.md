@@ -215,7 +215,7 @@ View as agent is a read-only server-permission preview. It hides publication, mo
 
 ### Access duration
 
-Setup defaults to 60 days. Offer 7, 30, 60 or 90 days, Custom duration and Unlimited. For a custom duration, accept whole numbers from 1 to 90. Bulk extension offers Limited duration or Unlimited and leaves disabled agents disabled. Preserve the number of days when switching to Unlimited and back. A pending kit retains its prepared duration. Unlimited credentials have no expiry date. Revocation and project and agent controls still apply. The setup code expires after 30 minutes for every duration.
+Setup defaults to 60 days. Offer 7, 30, 60 or 90 days, Custom duration and Unlimited. For a custom duration, accept whole numbers from 1 to 90. Bulk extension offers Limited duration or Unlimited and leaves disabled agents disabled. Preserve the number of days when switching to Unlimited and back. Show the enrollment deadline separately from the access duration. Unlimited credentials have no expiry date. Revocation and project and agent controls still apply. The setup code expires after 30 minutes for every duration.
 
 ## Do's and Don'ts
 

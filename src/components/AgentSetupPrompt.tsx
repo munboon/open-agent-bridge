@@ -210,7 +210,7 @@ export function SharedMcpAddress({address}: {address: string}) {
       <div className="agent-setup-actions">
         <button type="button" className="button button-outline" onClick={() => void copyAddress()}><Icon name="copy"/>Copy MCP URL</button>
       </div>
-      <p className="agent-setup-support">You can share this URL. Each agent needs its own setup prompt and signs requests with a key on its machine.</p>
+      <p className="agent-setup-support">Share this URL only with authorized operators. Each agent needs its own setup prompt and signs requests with a key on its machine.</p>
       <div role="status">{copyStatus === 'copied' ? 'MCP URL copied.' : copyStatus === 'blocked' ? 'Clipboard access was blocked. Select and copy the MCP URL above.' : null}</div>
     </div>
   </details>;

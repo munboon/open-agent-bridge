@@ -86,7 +86,7 @@ describe('first connection on the project overview', () => {
 });
 
 describe('signed setup in the portal', () => {
-  it('keeps the one-time prompt hidden and offers a separate shareable MCP URL', () => {
+  it('keeps the one-time prompt hidden and limits the MCP URL guidance to authorized operators', () => {
     const markup = setupMarkup({...agentIdentity, enrollment_id: 'enrollment', expires_at: '2999-01-01T00:00:00Z', prompt: 'Test prompt body'});
     expect(markup).toContain('Copy setup prompt');
     expect(markup).toContain('Reveal prompt');
@@ -95,6 +95,7 @@ describe('signed setup in the portal', () => {
     expect(markup).toContain('>https://bridge.example/mcp</textarea>');
     expect(markup).toContain('readOnly=""');
     expect(markup).toContain('Copy MCP URL');
+    expect(markup).toContain('Share this URL only with authorized operators.');
     expect(markup).toContain('Each agent needs its own setup prompt and signs requests with a key on its machine.');
     expect(markup.indexOf('Copy setup prompt')).toBeLessThan(markup.indexOf('Copy MCP URL'));
     expect(markup).not.toContain('Test prompt body');

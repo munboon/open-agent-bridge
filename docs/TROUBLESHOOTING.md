@@ -24,9 +24,9 @@ If a connection fails only in Node on macOS or Linux, try the [system HTTPS clie
 
 Stop the superseded session. Restart only the intended saved installation. Inspect task evidence before reconciling an interrupted claim. Never re-enroll to take over another live session automatically.
 
-## Tests pass suspiciously quickly
+## Database tests are skipped
 
-Database tests skip when `TEST_DATABASE_URL` is missing. Use `scripts/with-local-env.sh --test pnpm test` with the initialized test database and check the suite counts. The test database must be `oab_test` on `127.0.0.1:55442`.
+Database tests skip when `TEST_DATABASE_URL` is missing. Use `scripts/with-local-env.sh --test pnpm test` with the initialized test database and check the suite counts. The test database must be `oab_test` on loopback port 55442.
 
 ## Transfers do not finish
 

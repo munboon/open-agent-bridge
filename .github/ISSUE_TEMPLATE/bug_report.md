@@ -17,4 +17,4 @@ Revision, operating system, Node and pnpm versions.
 
 ## Sanitized evidence
 
-Remove credentials, connection strings, enrollment codes and private project data.
+Use fictional project data. Remove setup prompts, credentials, server names, addresses and personal paths from text and attachments. Review the entire image, including browser tabs and the address bar.

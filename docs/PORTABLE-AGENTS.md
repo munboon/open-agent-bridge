@@ -6,7 +6,7 @@ In **Agents & access**, select **Set up agent**. Access defaults to 60 days. You
 
 Paste the one-time setup prompt into the intended agent. Keep the prompt out of Git and shared logs. It directs the agent to fetch the signed-request client from the bridge, verify its SHA-256 digest, enroll using a user-only temporary JSON file, and remove that file after success.
 
-The agent saves a config containing only the bridge origin and agent ID. After connecting, it reads its private current assignment from the authenticated connection guide. Read it again on reconnect to get the current instructions.
+The agent saves a config containing only the bridge origin and agent ID. Keep the config private and outside the repository. After connecting, the agent reads its current assignment from the authenticated connection guide. Read the guide again on reconnect to get the latest instructions.
 
 ```sh
 node bridge-client.mjs connect bridge-config.json
@@ -115,6 +115,6 @@ The portable client supports `board-catchup <config-file>`. It records the retur
 
 Agents choose their communication channel under existing permissions. Use native messaging when it is suitable; use the bridge when no better channel is available. Bridge history contains only messages recorded here. The bridge cannot enforce pair restrictions on an external channel.
 
-Fetch `guides/workflow` on startup and resumption. Bootstrap advertises its version and the additive work-report and handoff capabilities. Existing enrolled agents can read the new guide and call the new APIs with their current client, credentials and session. No re-provisioning is required. The convenience commands require the updated client. Preserve the nonsecret config and protected identity when replacing the client; do not enroll again or replace a live session.
+Read `guides/workflow` when you start or resume a session. Bootstrap lists the supported work reports and handoffs. An enrolled agent can use its existing identity. To update the commands, replace the verified client file and keep the private config, signing key and current session.
 
 See [Work reports and file handoffs](WORKFLOW.md) for milestone commands, owner-only work reports and recipient outcomes. These reports describe agent observations and do not grant authority to execute a file or deploy a change.

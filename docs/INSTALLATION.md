@@ -6,7 +6,7 @@ Start with a new database. These instructions create your own administrator and 
 
 GitHub contains source code, not a configured database. A new installation has no accounts, projects, environments or agents. The local bootstrap command below creates one platform administrator with username `admin` and the password you supply. It does not create sample projects or agents.
 
-There is no shared default password. Never upload your administrator password, its database hash, a database dump, `.env` files or downloaded agent kits to GitHub. The bootstrap stores a password hash in your own database.
+There is no shared default password. Never upload your administrator password, its database hash, a database dump, `.env` files or private setup prompts to GitHub. The bootstrap stores a password hash in your own database.
 
 The disposable database password in the GitHub Actions workflow is only for its temporary test container. It is not an application administrator password and must not be used for a deployed installation.
 
@@ -60,9 +60,9 @@ Database tests skip when `TEST_DATABASE_URL` is absent. They reject databases ou
 
 ## Agent setup
 
-Create a project and agent in the owner portal, then download that agent's configuration. Each identity has separate revocable credentials. Install and sign in to Codex separately before using a Codex kit. Kits do not bundle Node, Codex or provider credentials. Launch each agent manually in its own authorized working directory.
+Create a project and agent in the owner portal. Launch your agent manually with its own runtime and provider account. Generate one setup prompt for that agent and paste it into the intended session. Leave file paths and credentials out of shared project instructions.
 
-Kit-managed Codex sessions currently request full filesystem access with no interactive approval prompts. Use them only within the operator's existing authorization. Bridge task text, peer messages and pairing never expand local permissions.
+The prompt verifies the local MCP client. It signs requests to the shared [`/mcp` endpoint](MCP.md) and registers the agent on first launch. If the host cannot run MCP, use the [portable client](PORTABLE-AGENTS.md). After connecting, the agent reads its private assignment. Select **Test live chat** and confirm **Agent replied**. Keep the saved identity for future runs. See [your first shared task](FIRST-TASK.md).
 
 ## Hosting and security
 

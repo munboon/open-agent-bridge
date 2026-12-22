@@ -1,26 +1,45 @@
 import { randomUUID } from 'node:crypto';
+import type { z } from 'zod';
 import type { Transaction } from './db';
 import { audit, type AgentIdentity } from './agent-auth';
 import { appendMessage, conversation } from './messaging';
-import { fail, inaccessible } from './protocol';
+import { fail, inaccessible, type taskAction, type taskCreate, type taskResultSpec } from './protocol';
 
-type TaskInput = { conversation_id: string; recipient_agent_id: string; title: string; instructions: string };
-type Action = { claim_generation?: number; type?: string; evidence?: string; outcome?: string;
-  local_operation_stopped?: boolean; duration_seconds?: number; stage?: string };
+type TaskInput = z.infer<typeof taskCreate>;
+type Action = z.infer<typeof taskAction>;
+type ResultSpec = z.infer<typeof taskResultSpec>;
+type TaskRequester = Pick<AgentIdentity,'id'|'project_id'|'project_state'|'generation'>;
 const terminal = ['completed','failed','cancelled'];
 export async function expireClaims(client: Transaction, who: AgentIdentity) {
   await client.query(`UPDATE bridge_tasks SET state='needs_reconciliation',updated_at=now()
     WHERE project_id=$1 AND state IN ('claimed','cancel_requested') AND lease_until<=now()`,[who.project_id]);
 }
-export async function createTask(client: Transaction, who: AgentIdentity, input: TaskInput) {
+export async function createTask(client: Transaction, who: TaskRequester, input: TaskInput) {
   if (who.project_state !== 'active') fail(409,'PROJECT_PAUSED','The project is not accepting new tasks.');
   const convo = await conversation(client,who,input.conversation_id);
   if (input.recipient_agent_id !== (convo.agent_a === who.id ? convo.agent_b : convo.agent_a)) inaccessible();
-  const result = await client.query(`INSERT INTO bridge_tasks(id,project_id,environment_id,conversation_id,requester_id,assignee_id,title,instructions)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,[randomUUID(),who.project_id,convo.environment_id,input.conversation_id,who.id,input.recipient_agent_id,input.title,input.instructions]);
+  const result = await client.query(`INSERT INTO bridge_tasks(id,project_id,environment_id,conversation_id,requester_id,assignee_id,title,instructions,result_spec)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[randomUUID(),who.project_id,convo.environment_id,input.conversation_id,who.id,input.recipient_agent_id,input.title,input.instructions,input.result_spec ?? null]);
   const task = result.rows[0];
   const notification = await appendMessage(client,who,{...input,type:'task_request',body:input.title,task_id:task.id,resource_id:task.id});
   return { task, notification };
+}
+
+function completedResult(who: AgentIdentity, spec: ResultSpec | null, action: Action) {
+  const report = { evidence: action.evidence, reported_by: who.id };
+  const value = action.structured_result;
+  if (!spec) return report;
+  if (!value) fail(422,'RESULT_REQUIRED','Supply the structured result declared for this task.');
+  const fields = new Map(spec.fields.map(field => [field.name,field]));
+  if (Object.keys(value).some(key => !fields.has(key))) fail(422,'INVALID_RESULT','The structured result includes an undeclared field.');
+  for (const field of spec.fields) {
+    if (!Object.hasOwn(value,field.name) && !field.required) continue;
+    const actual = value[field.name];
+    if (field.type === 'integer' ? !Number.isSafeInteger(actual) : typeof actual !== field.type) {
+      fail(422,'INVALID_RESULT','The structured result does not match the declared fields.');
+    }
+  }
+  return { ...report, structured_result: value };
 }
 export async function getTask(client: Transaction, who: AgentIdentity, id: string) {
   await expireClaims(client,who);
@@ -61,6 +80,11 @@ export async function taskMutation(client: Transaction, who: AgentIdentity, id: 
   const assigned = task.assignee_id === who.id;
   if (operation !== 'cancel' && !assigned) inaccessible();
   if (terminal.includes(task.state)) fail(409,'TASK_TERMINAL','A terminal task cannot be changed.');
+  const reportsCompletion = (operation === 'events' && action.type === 'completed')
+    || (operation === 'reconcile' && action.outcome === 'completed');
+  if (action.structured_result && (!reportsCompletion || !task.result_spec)) {
+    fail(422,'UNEXPECTED_RESULT','Structured results require a completion report and a declared result specification.');
+  }
   let state = task.state;
   let generation = task.claim_generation;
   let sessionGeneration = task.session_generation;
@@ -87,7 +111,7 @@ export async function taskMutation(client: Transaction, who: AgentIdentity, id: 
       claim(); break;
     case 'reconcile':
       if (state !== 'needs_reconciliation' || !action.evidence) fail(409,'RECONCILIATION_REQUIRED','Submit local evidence for a task needing reconciliation.');
-      if (action.outcome === 'completed') { state='completed'; result={evidence:action.evidence,reported_by:who.id}; }
+      if (action.outcome === 'completed') { state='completed'; result=completedResult(who,task.result_spec,action); }
       else if (action.outcome === 'cancelled') {
         if (!cancellationRequested || !action.local_operation_stopped) fail(409,'SAFE_STOP_REQUIRED','Confirm a safe local stop for the cancellation request.');
         state='cancelled'; result={evidence:action.evidence,reported_by:who.id};
@@ -115,8 +139,10 @@ export async function taskMutation(client: Transaction, who: AgentIdentity, id: 
         if (action.type === 'question') {
           if (!action.local_operation_stopped || cancellationRequested) fail(409,'SAFE_STOP_REQUIRED','Pause local operations before awaiting a reply.');
           state='awaiting_reply'; lease=null;
-        } else if (action.type === 'completed' || action.type === 'failed') {
-          state=action.type; result={evidence:action.evidence,reported_by:who.id};
+        } else if (action.type === 'completed') {
+          state='completed'; result=completedResult(who,task.result_spec,action);
+        } else if (action.type === 'failed') {
+          state='failed'; result={evidence:action.evidence,reported_by:who.id};
         }
       }
       break;

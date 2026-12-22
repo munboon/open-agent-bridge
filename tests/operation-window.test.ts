@@ -2,21 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll,beforeAll,describe,expect,it } from 'vitest';
 import { adminOperation } from '../src/lib/admin-service';
-import { handleAgentRequest } from '../src/lib/agent-api';
 import { agentTransaction } from '../src/lib/agent-auth';
 import { createConversation } from '../src/lib/messaging';
+import { fixtureAccess, fixtureRequest, seedCredential } from './support/seed-credential';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('T05 bounded operation windows through the agent HTTP handler',()=>{
   let database:Pool,project:string,environment:string,developer:string,deployment:string,conversation:string;
   const owner={id:randomUUID(),email:`window-${randomUUID()}@example.test`};
-  const access={developer:{token:'',session:randomUUID()},deployment:{token:'',session:randomUUID()}};
+  const access={developer:{token:'',session:''},deployment:{token:'',session:''}};
   const admin=async(path:string[],body:unknown)=> {
     // Bare fixtures: environment provisioning is covered separately.
     if(path.length===3&&path[2]==='environments')return (await database.query('INSERT INTO bridge_environments(id,project_id,name) VALUES($1,$2,$3) RETURNING *',[randomUUID(),path[1],(body as {name:string}).name])).rows[0];
     return adminOperation(database,owner,'POST',path,body);
   };
   async function call(role:keyof typeof access,path:string,body?:unknown,key=randomUUID()){
-    const response=await handleAgentRequest(new Request(`http://127.0.0.1/api/v1/${path}`,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${access[role].token}`,'X-Bridge-Session':access[role].session,'Content-Type':'application/json','Idempotency-Key':key},body:body===undefined?undefined:JSON.stringify(body)}),database);
+    const {token,session}=access[role];
+    const response=await fixtureRequest(database,token,session,path,body,key);
     return {status:response.status,body:await response.json()};
   }
   async function claimed(){
@@ -35,8 +36,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('T05 bounded operation windows t
     developer=(await admin(['projects',project,'agents'],{name:'Developer',role:'development',environment_id:(await admin(['projects',project,'environments'],{name:'Agent host '+randomUUID()}) as {id:string}).id}) as {id:string}).id;
     deployment=(await admin(['projects',project,'agents'],{name:'Deployment',role:'deployment',environment_id:(await admin(['projects',project,'environments'],{name:'Agent host '+randomUUID()}) as {id:string}).id}) as {id:string}).id;
     await admin(['projects',project,'pairings'],{agent_a:developer,agent_b:deployment});
-    for(const[role,id]of [['developer',developer],['deployment',deployment]] as const){access[role].token=(await admin(['projects',project,'agents',id,'credentials'],{}) as {token:string}).token;await database.query('UPDATE bridge_agents SET session_id=$2,generation=3 WHERE id=$1',[id,access[role].session]);}
-    conversation=(await agentTransaction(database,access.developer,(client,who)=>createConversation(client,who,deployment))).id;
+    for(const [role,id] of [['developer',developer],['deployment',deployment]] as const){
+      const {token}=await seedCredential(database,id);
+      const response=await fixtureRequest(database,token,null,'sessions',{});
+      expect(response.status).toBe(200);
+      const {session_id}=await response.json() as {session_id:string};
+      access[role]={token,session:session_id};
+    }
+    const {token,session}=access.developer;
+    conversation=(await agentTransaction(database,fixtureAccess(token,session),(client,who)=>createConversation(client,who,deployment))).id;
   });
   afterAll(async()=>{
     if(!database)return;

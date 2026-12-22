@@ -15,15 +15,16 @@ it.skipIf(process.platform==='win32')('creates private storage under the standal
  expect(root).toBe(join(home,'.config','open-agent-bridge',identity));
  expect((await stat(root)).mode&0o077).toBe(0);
 });
-it.skipIf(process.platform==='win32')('keeps existing preview identity keys in place',async()=>{
- const previous=join(home,'.config','open-agent-bridge-bridge',identity);
+it.skipIf(process.platform==='win32')('leaves other identity directories untouched and uses only the current product folder',async()=>{
+ const previous=join(home,'.config','other-client',identity);
  await mkdir(previous,{recursive:true,mode:0o700});await writeFile(join(previous,'identity.json'),'synthetic-key-marker',{mode:0o600});
- expect(await storage(config)).toBe(previous);
+ const current=await storage(config);
+ expect(current).toBe(join(home,'.config','open-agent-bridge',identity));
  expect(await readFile(join(previous,'identity.json'),'utf8')).toBe('synthetic-key-marker');
- await expect(stat(join(home,'.config','open-agent-bridge',identity))).rejects.toMatchObject({code:'ENOENT'});
+ await expect(stat(join(current,'identity.json'))).rejects.toMatchObject({code:'ENOENT'});
 });
-it.skipIf(process.platform==='win32')('rejects a symlink at the preview key location instead of creating a new identity',async()=>{
- const base=join(home,'.config','open-agent-bridge-bridge'),target=join(home,'target');
+it.skipIf(process.platform==='win32')('rejects a symbolic link in place of the private identity folder',async()=>{
+ const base=join(home,'.config','open-agent-bridge'),target=join(home,'target');
  await mkdir(base,{recursive:true});await mkdir(target,{mode:0o700});await symlink(target,join(base,identity));
  await expect(storage(config)).rejects.toThrow('Private storage must not use symbolic links');
 });

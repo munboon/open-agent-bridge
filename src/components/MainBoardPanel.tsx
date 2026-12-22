@@ -4,13 +4,14 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import type {ChatAgent} from '../lib/chat-threads';
 import {browserRequestKey} from '../lib/browser-request-key';
 import {Badge,EmptyState,Icon,Notice,api,problemText} from './ui';
+import {useLiveRead} from './useProjectUpdates';
 import {AgentAvatar} from './AgentAvatar';
 
 type Post={id:string;sender_id:string|null;author_type:string;author_name:string;environment_name:string|null;parent_id:string|null;root_id:string;kind:string;body:string;pinned:boolean;removed_at:string|null;created_at:string;required_agents?:string[];audience_agent_ids?:string[]|null};
 type Page={posts:Post[];has_more:boolean;next_cursor:string|null;view_available:boolean;retention_gap:boolean};
 type Metadata={view_available:boolean;unread_count:number;pinned_posts:Post[];peers:{id:string;name:string;active:boolean}[]};
-type Props={projectId:string;agents:ChatAgent[];pairings:{agent_a:string;agent_b:string}[];search:string;onBack:()=>void;onSent:()=>void;onUnreadCount:(count:number)=>void;onMessageAgent:(id:string)=>void};
-export function MainBoardPanel({projectId,agents,pairings,search,onBack,onSent,onUnreadCount,onMessageAgent}:Props){
+type Props={revision:number;projectId:string;agents:ChatAgent[];pairings:{agent_a:string;agent_b:string}[];search:string;onBack:()=>void;onSent:()=>void;onUnreadCount:(count:number)=>void;onMessageAgent:(id:string)=>void};
+export function MainBoardPanel({revision,projectId,agents,pairings,search,onBack,onSent,onUnreadCount,onMessageAgent}:Props){
   const [persona,setPersona]=useState(''),[author,setAuthor]=useState(''),[query,setQuery]=useState(''),[pinned,setPinned]=useState(false);
   const [page,setPage]=useState<Page|null>(null),[meta,setMeta]=useState<Metadata|null>(null),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[reply,setReply]=useState<Post|null>(null);
@@ -26,22 +27,21 @@ export function MainBoardPanel({projectId,agents,pairings,search,onBack,onSent,o
   const endpoint=`/api/admin/projects/${projectId}/board`,historyUrl=endpoint+'/posts?'+params;
   const effective=loadedContext.current===context?page:null;
   useEffect(()=>{
-    const version=++generation.current;let stopped=false;
+    generation.current++;
     setPage(null);setMeta(null);setLoading(true);setError('');setReply(null);setRemoving(null);
-    async function load(initial:boolean){
-      if(!initial&&readingEarlier.current)return;
-      try{
-        const [next,info]=await Promise.all([api<Page>(historyUrl),api<Metadata>(endpoint+(persona?'?view_as='+persona:''))]);
-        if(stopped||version!==generation.current)return;
-        loadedContext.current=context;
-        // Replacing the current page also removes posts hidden by permission changes.
-        setPage(next);setMeta(info);if(!persona)onUnreadCount(info.unread_count);setError('');
-      }catch(e){if(!stopped&&version===generation.current){setPage(null);setMeta(null);setError(problemText(e));}}
-      finally{if(initial&&!stopped&&version===generation.current)setLoading(false);}
-    }
-    void load(true);const timer=setInterval(()=>void load(false),10000);
-    return()=>{stopped=true;generation.current++;clearInterval(timer);};
+    return()=>{generation.current++;};
   },[context,refresh]);
+  useLiveRead(context+':'+refresh,revision,async(current,initial)=>{
+    if(!initial&&readingEarlier.current)return;
+    try{
+      const [next,info]=await Promise.all([api<Page>(historyUrl),api<Metadata>(endpoint+(persona?'?view_as='+persona:''))]);
+      if(!current()||readingEarlier.current)return;
+      loadedContext.current=context;
+      // Replacing the current page also removes posts hidden by permission changes.
+      setPage(next);setMeta(info);if(!persona)onUnreadCount(info.unread_count);setError('');
+    }catch(e){if(current()&&!readingEarlier.current){setPage(null);setMeta(null);setError(problemText(e));}}
+    finally{if(initial&&current())setLoading(false);}
+  },query||search?180:0);
   async function earlier(){
     if(!effective?.next_cursor||loading)return;
     const version=generation.current;readingEarlier.current=true;setLoading(true);

@@ -45,6 +45,42 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('portable enrollment and bridge 
   if(db){const projects=(await db.query('SELECT id FROM bridge_projects WHERE owner_id=$1',[owner.id])).rows;for(const row of projects)await admin(['projects',row.id,'delete'],{confirm_name:(await db.query('SELECT name FROM bridge_projects WHERE id=$1',[row.id])).rows[0].name});await db.query('DELETE FROM bridge_audit WHERE owner_id=$1',[owner.id]);await db.query('DELETE FROM bridge_owner_state WHERE owner_id=$1',[owner.id]);await db.query('DELETE FROM "user" WHERE id=$1',[owner.id]);await db.end();}
   if(root)await rm(root,{recursive:true,force:true});if(oldRoot===undefined)delete process.env.BRIDGE_PACKAGE_ROOT;else process.env.BRIDGE_PACKAGE_ROOT=oldRoot;if(oldEnvelope===undefined)delete process.env.BRIDGE_ENVELOPE_KEY;else process.env.BRIDGE_ENVELOPE_KEY=oldEnvelope;
  });
+ it('keeps the old file key until an approved replacement claims and rejects stale approval',async()=>{
+  const current=await agent('File key replacement');
+  await claim(current);
+  const first={scheme:'age',public_key:'age1'+'q'.repeat(58)};
+  const changed={scheme:'age',public_key:'age1'+'p'.repeat(58)};
+  const original=await call(current,'recipient-key',first);
+  expect(original.status).toBe(200);
+  const keyPath=['projects',project,'agents',current.agentId,'recipient-key'];
+  const issue=(body:unknown)=>ownerTransaction(db,owner,c=>issueEnrollment(c,owner,project,current.agentId,body));
+  const fingerprint=async()=>(await db.query('SELECT fingerprint FROM bridge_recipient_keys WHERE agent_id=$1',[current.agentId])).rows[0]?.fingerprint;
+  const replacement=async(expected:string)=>{
+   const enrollment=await issue({replace:true,replace_file_key:expected});
+   const keys=generateKeyPairSync('ed25519');
+   return {...current,session:undefined,token:/^Enrollment code: (\S+)$/m.exec(enrollment.prompt)![1],
+    device:{...current.device,installation:randomUUID()},privateKey:keys.privateKey.export({format:'pem',type:'pkcs8'}),
+    publicKey:keys.publicKey.export({format:'pem',type:'spki'})};
+  };
+  await expect(issue({replace:true,replace_file_key:'0'.repeat(64)})).rejects.toMatchObject({code:'FILE_KEY_CHANGED'});
+  const stale=await replacement(original.data.fingerprint);
+  expect(await fingerprint()).toBe(original.data.fingerprint);
+  const updated=await admin(keyPath,changed) as {fingerprint:string};
+  const denied=await call(stale,'enrollments/claim',{public_key:stale.publicKey});
+  expect(denied.status).toBe(409);
+  expect(await fingerprint()).toBe(updated.fingerprint);
+  expect((await call(current,'peers')).status).toBe(200);
+  const next=await replacement(updated.fingerprint);
+  expect(await fingerprint()).toBe(updated.fingerprint);
+  await claim(next);
+  expect(await fingerprint()).toBeUndefined();
+  expect((await call(current,'bootstrap')).status).toBe(401);
+  expect((await call(next,'recipient-key',first)).status).toBe(200);
+  expect(await fingerprint()).toBe(original.data.fingerprint);
+  // A repeated claim must never release the new key.
+  expect((await call(next,'enrollments/claim',{public_key:next.publicKey})).status).toBe(200);
+  expect(await fingerprint()).toBe(original.data.fingerprint);
+ });
  it('allows only self-registration and rejects silent encryption key replacement',async()=>{
   const agentConfig=await agent('Encryption identity');await claim(agentConfig);
   const privateKey=execFileSync(process.env.AGE_KEYGEN_BINARY??'age-keygen',[],{encoding:'utf8',stdio:['pipe','pipe','pipe']});
@@ -60,11 +96,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('portable enrollment and bridge 
   const env:any=await admin(['projects',project,'environments'],{name:'Client hash check'});
   const row=(await db.query('SELECT id FROM bridge_agents WHERE environment_id=$1',[env.id])).rows[0];
   const setup=await ownerTransaction(db,owner,c=>issueEnrollment(c,owner,project,row.id,{}));
-  expect(setup.prompt).toContain('You must respond to every new owner message');
-  expect(setup.prompt).toContain('Immediately acknowledge receipt in a visible reply');
-  expect(setup.prompt).toContain('before starting task work');
-  expect(setup.prompt).toContain('Confirm this initial reply succeeded before beginning work');
-  expect(setup.prompt).not.toContain('If the request needs substantial work');
+  const prompt=setup.prompt.replace(/^Enrollment code: .*$/m,'[redacted]');
+  expect(prompt).toContain('You must respond to every new owner message');
+  expect(prompt).toContain('Immediately acknowledge receipt in a visible reply');
+  expect(prompt).toContain('before starting task work');
+  expect(prompt).toContain('Confirm this initial reply succeeded before beginning work');
+  expect(prompt).toContain('--followup <stable-key>');
   const expected=/SHA-256 equals ([0-9a-f]{64})/.exec(setup.prompt)![1];
   const response=await servedClient();expect(sha(Buffer.from(await response.arrayBuffer()))).toBe(expected);
   expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -79,6 +116,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('portable enrollment and bridge 
   const discovered=peers.find((peer:any)=>peer.id===support.agentId);
   expect(discovered).toMatchObject({prompt_template:'support_l2',role_name:'Support L2',description});
   expect(JSON.stringify(peers)).not.toContain('PRIVATE operational instructions');
+  const assignment = await call(support,'guides/connection');
+  expect(assignment.data.instructions).toContain('PRIVATE operational instructions');
+  expect((await call(sender,'guides/connection')).data.instructions).not.toContain('PRIVATE operational instructions');
+  expect((await call({...support,session:randomUUID()},'guides/connection')).status).toBe(409);
   expect((await adminOperation(db,owner,'GET',path,null) as any).description).toBe(description);
   await expect(admin(path,{prompt_template:'support_l2',description:'x'.repeat(1001),work_instructions:null,expected_revision:initial.revision+1})).rejects.toThrow();
   await admin(['projects',project,'pairings'],{agent_a:sender.agentId,agent_b:support.agentId,enabled:false});
@@ -88,12 +129,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('portable enrollment and bridge 
   const identity=await agent('Setup lifecycle');const cid=identity.token.slice(4).split('.')[0];const path=['projects',project,'agents',identity.agentId,'enrollments',cid];
   const read=()=>adminOperation(db,owner,'GET',path,null);
   const pending:any=await read();expect(pending.status).toBe('pending');expect(Object.keys(pending).sort()).toEqual(['expires_at','registered_at','status']);
+  const credential=async()=>((await adminOperation(db,owner,'GET',['projects',project],null)) as any).credentials.find((c:any)=>c.id===cid);
+  expect((await credential()).claim_before).toEqual(pending.expires_at);
   await expect(adminOperation(db,owner,'GET',['projects',project,'agents',foreign.agentId,'enrollments',cid],null)).rejects.toThrow();
   await expect(adminOperation(db,{id:randomUUID(),email:'other@example.test'},'GET',path,null)).rejects.toThrow();
   await claim(identity);expect(await read()).toMatchObject({status:'claimed'});
+  expect((await credential()).claim_before).toBeNull();
+  await expect(admin(['projects',project,'credentials',cid,'revoke'],{unclaimed_only:true})).rejects.toMatchObject({code:'PROMPT_UNAVAILABLE'});
+  expect((await call(identity,'bootstrap')).status).toBe(200);
   const unused=await agent('Unused setup');const unusedId=unused.token.slice(4).split('.')[0],unusedPath=['projects',project,'agents',unused.agentId,'enrollments',unusedId];
   await db.query("UPDATE bridge_credentials SET enrollment_expires_at=now()-interval '1 second' WHERE id=$1",[unusedId]);expect(await adminOperation(db,owner,'GET',unusedPath,null)).toMatchObject({status:'expired'});
   await ownerTransaction(db,owner,c=>issueEnrollment(c,owner,project,unused.agentId,{}));expect(await adminOperation(db,owner,'GET',unusedPath,null)).toMatchObject({status:'revoked'});
+  const cancelled=await agent('Cancelled setup');
+  await admin(['projects',project,'credentials',cancelled.token.slice(4).split('.')[0],'revoke'],{unclaimed_only:true});
+  expect((await call(cancelled,'enrollments/claim',{public_key:cancelled.publicKey})).status).toBe(401);
  });
  it('claims once, requires key proofs, and keeps the registered session',async()=>{
   expect((await call(a,'bootstrap')).status).toBe(401);await claim(a);await claim(b);await claim(foreign);
@@ -107,9 +156,32 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('portable enrollment and bridge 
   await expect(ownerTransaction(db,owner,c=>issueEnrollment(c,owner,project,a.agentId,{}))).rejects.toMatchObject({code:'ALREADY_ENROLLED'});
   convo=(await call(a,'conversations',{recipient_agent_id:b.agentId})).data.id;expect(convo).toBeTruthy();
  });
+ it('recovers only the original signed session after a lost response and rejects stale or unrelated attempts',async()=>{
+  const c:any=await agent('Connection retry');
+  expect((await call(c,'enrollments/claim',{public_key:c.publicKey})).status).toBe(200);
+  const start_id=randomUUID();
+  const first=await call(c,'sessions',{start_id});
+  expect(first.status).toBe(200);
+  const recovered=await call(c,'sessions',{start_id});
+  expect(recovered.status).toBe(200);
+  expect(recovered.data.session_id===first.data.session_id).toBe(true);
+  expect(recovered.data.generation).toEqual(first.data.generation);
+  expect((await call(c,'sessions',{start_id:randomUUID()})).status).toBe(409);
+  expect((await call(c,'sessions',{})).status).toBe(409);
+  const active={...c,session:first.data.session_id};
+  expect((await call(active,'sessions',{start_id})).status).toBe(422);
+  expect((await call(active,'sessions/current/close',{})).status).toBe(200);
+  expect((await call(c,'sessions',{start_id})).status).toBe(409);
+  const fresh=await call(c,'sessions',{start_id:randomUUID()});
+  expect(fresh.status).toBe(200);
+  expect(fresh.data.session_id!==first.data.session_id).toBe(true);
+  expect((await call(c,'sessions',{start_id})).status).toBe(409);
+  expect((await call(active,'peers')).status).toBe(409);
+ });
  it('rejects copied credentials with missing or changed device binding',async()=>{
   const c:any=await agent('Device binding');await claim(c);
-  expect((await call({...c,device:undefined},'bootstrap')).status).toBe(403);
+  expect(()=>signedHeaders({...c,device:undefined},'GET','/api/v1/bootstrap')).toThrow('Missing device registration');
+  expect((await call(c,'bootstrap',undefined,{'X-Bridge-Device':''})).status).toBe(403);
   expect((await call({...c,device:{...c.device,machine:'b'.repeat(64)}},'bootstrap')).status).toBe(403);
   expect((await call({...c,device:{...c.device,installation:randomUUID()}},'bootstrap')).status).toBe(403);
   const challenge=(await call(c,'sessions/challenge',{})).data.challenge;
@@ -273,6 +345,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('portable enrollment and bridge 
    for(const [index,identity] of [sender,recipient].entries()){
     const input=join(local,`enroll-${index}.json`),config=join(local,`config-${index}.json`);await writeFile(input,JSON.stringify({origin,agentId:identity.agentId,token:identity.token}),{mode:0o600});await writeFile(config,JSON.stringify({origin,agentId:identity.agentId}));
     privateRoots.push(await storage({origin,agentId:identity.agentId}));expect((await clientMain(['enroll',input])).registered).toBe(true);const connected=await clientMain(['connect',config]);expect(connected.connected).toBe(true);expect(connected.encryption.registered).toBe(true);configs.push(config);
+    if(index===0&&mode==='websocket'){
+     // A late retry of the same enrollment must not erase the session it established.
+     expect((await clientMain(['enroll',input])).registered).toBe(true);
+     expect((await clientMain(['connect',config])).connected).toBe(true);
+     expect((await db.query("SELECT 1 FROM bridge_audit WHERE actor_id=$1 AND action='session.start'",[identity.agentId])).rowCount).toBe(1);
+    }
    }
    const body=join(local,'conversation.json');await writeFile(body,JSON.stringify({recipient_agent_id:recipient.agentId}));const conversation=await clientMain(['request',configs[0],'POST','conversations',body,randomUUID()]);
    const first=await clientMain(['encryption-setup',configs[1]]);

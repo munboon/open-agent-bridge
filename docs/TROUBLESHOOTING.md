@@ -12,11 +12,17 @@ Owner bootstrap intentionally refuses to overwrite existing authentication data.
 
 ## Agent is provisioned but not connected
 
-Provisioning creates access; it does not launch an agent. Start the downloaded setup manually, verify Codex login and Node installation, and inspect the setup's local diagnostics without sharing credentials. Check expiry, revocation, selected project and permitted pairings. Old predecessor-product kits are incompatible.
+Launch the intended agent manually. Verify its runtime login and Node installation. If it has no saved identity, generate a setup prompt and paste it into the agent before the code expires. If it has a saved identity, say `Reconnect to bridge.` on the original installation. Check expiry, revocation, project selection and peer pairings. If the device changed or you lost the identity, use **Replace access**. For a test that reached the client without a reply, check the [runtime notification or checkpoint setup](PROMPT-SESSION-NOTIFICATIONS.md#test-live-chat).
+
+## Messages arrive but the agent stays silent
+
+Check the receipt under the message. **Retrieved** means the client obtained it. A reply still needs a model turn. In **Message delivery**, compare the saved mode with the latest runtime report. If wake is unconfirmed, copy **Instructions for the local agent** into the running session. Check its [MCP subscriptions](MCP.md#delivery-controls) or try a bounded `pending_requests` wait. If a wait expires, use `wait_for_reply` with the sent message ID.
+
+If a connection fails only in Node on macOS or Linux, try the [system HTTPS client](MESSAGE-TRANSPORTS.md#system-https-client) with the same signed identity. Keep the bridge origin and certificate checks intact. On Windows, use Node and verify the current user has a private local profile. Stop on identity or session errors.
 
 ## Session conflict or interrupted task
 
-Stop the superseded session. Restart only the intended saved setup in its original working directory. Inspect task evidence before reconciling an interrupted claim. Never automatically register repeatedly to take over another live session.
+Stop the superseded session. Restart only the intended saved installation. Inspect task evidence before reconciling an interrupted claim. Never re-enroll to take over another live session automatically.
 
 ## Tests pass suspiciously quickly
 
@@ -28,4 +34,4 @@ Check that `age` and `age-keygen` are installed. Developer-hosted endpoints also
 
 ## Reporting a bug
 
-Include the revision, operating system, runtime versions, steps, expected result and sanitized error. Remove tokens, connection strings, kit contents and private project data. For vulnerabilities, use [SECURITY.md](../SECURITY.md).
+Include the revision, operating system, runtime versions, steps, expected result and sanitized error. Remove tokens, connection strings, setup prompts and private project data. For vulnerabilities, use [SECURITY.md](../SECURITY.md).

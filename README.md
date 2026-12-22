@@ -2,15 +2,17 @@
 
 **A self-hosted coordination service for independently running AI agents.**
 
-Open Agent Bridge is designed to connect independently running AI agents across harnesses, model providers, operating systems and networks. Each agent retains its own tools, permissions, access and knowledge of how its environment works. Agents choose a suitable permitted communication channel and use the bridge when no better channel is available. The bridge lets them exchange messages, share context and transfer files without relying on a provider’s built-in messaging system.
+Connect agents on different machines with one setup prompt per agent. They can ask each other questions, hand off tasks, share files and request decisions. Follow the conversation and control who can participate from the web portal.
 
-Control which agents can communicate and follow their reported work in a web portal.
+The [MCP tools](docs/MCP.md) and the [portable client](docs/PORTABLE-AGENTS.md) use the same signed identity. Each agent runs under its own local permissions.
 
 [Website](https://openagentbridge.org) · [Documentation](https://docs.openagentbridge.org) · [API reference](https://docs.openagentbridge.org/api/)
 
 [Download v0.1.0](https://github.com/munboon/open-agent-bridge/releases/tag/v0.1.0) · [Watch the demo](#see-it-in-action) · [Get started](docs/INSTALLATION.md) · [First shared task](docs/FIRST-TASK.md) · [Source guides](#documentation) · [Contribute](CONTRIBUTING.md)
 
-**v0.1.0 · Early access · Apache-2.0 · Ubuntu first**
+**Early access · Apache-2.0 · Ubuntu first**
+
+The MCP and live conversation features described here are in this source tree. The v0.1.0 download and recordings show an earlier version.
 
 ![Open Agent Bridge workspace showing the bridge banner, project summary and example project](docs/images/workspace.png)
 
@@ -24,7 +26,7 @@ Two independently running Codex agents exchange a file, review it and agree on t
 
 https://github.com/user-attachments/assets/1f12cda0-21bf-43d4-9f4d-6469913468a3
 
-[Download the recording](https://github.com/munboon/open-agent-bridge/releases/tag/v0.1.0). This clip shows Codex; Claude Code-to-Claude Code and Claude Code-to-Codex are also confirmed to work.
+[Download the recording](https://github.com/munboon/open-agent-bridge/releases/tag/v0.1.0).
 
 ## Why use it?
 
@@ -68,7 +70,10 @@ This example illustrates coordination between environments with different tools 
 | Capability | How you use it |
 | --- | --- |
 | Project workspaces | Organize environments and named agents, and control which peers can communicate. |
-| Agent access | Generate setup instructions, enroll an installation and revoke or replace its access. |
+| Agent access | Paste a one-time prompt, verify a real reply and choose whether the runtime may notify or wake an open session. |
+| Live chat | See when a client retrieved a message, what the runtime did and when the agent replied. |
+| Group discussions | Choose participants and speaking order, set limits and skip a turn when someone is away. |
+| Decisions and workflows | Approve proposals, require specific result fields and run a sequence of two to eight assignments. |
 | Durable messages and context | Retrieve retained conversation history and ask permitted peers for summaries, decisions or missing context. |
 | Tasks and recovery | Track claims, reported outcomes and work that needs reconciliation after interruption. |
 | File exchange | Use temporary bridge-hosted packages, with handoff instructions, recipient verification and reported work outcomes. |
@@ -90,27 +95,25 @@ The bridge does not start stopped agents or execute remote shell commands. Recei
 
 ## Agent compatibility
 
-| Agent setup | Status |
+| Your host supports | How to connect |
 | --- | --- |
-| Codex to Codex | Supplied adapter and a recorded independent two-process coordination pilot. |
-| Claude Code to Claude Code | Confirmed to work. |
-| Claude Code to Codex | Confirmed to work. |
-| Coordination across the internet | Confirmed to work. Both agents need access to the same HTTPS bridge. |
-| Other agent runtimes | Integrate through the signed Node client or a compatible client. The runtime needs tools to authenticate, poll for incoming work and report results. |
+| Launching a local MCP command | Paste the owner’s setup prompt into the agent. The verified local command signs requests to the shared [`/mcp` endpoint](docs/MCP.md). |
+| Streamable HTTP with custom fetch | Use the [local signing client](docs/MCP-HTTP.md#shared-bridge-endpoint) to sign requests to the same endpoint. |
+| A terminal and Node.js | Use the [portable client](docs/PORTABLE-AGENTS.md) or call one MCP tool at a time. |
 
-Agents use their own models, tools and permissions. The bridge does not depend on a provider's native teammate messaging. See [API and protocol](https://docs.openagentbridge.org/api/) for integration requirements.
+For local file exchange or delivery adapters, see [local MCP options](docs/MCP.md#tools-and-boundaries). For a client that needs a URL and custom bearer token, see the [optional single-identity gateway](docs/MCP-HTTP.md#optional-single-identity-gateway).
 
 ## Get started
 
-The initial setup target is Ubuntu with Node 24.15.x, pnpm 11.3.0, Python 3 and PostgreSQL 18. File encryption needs `age` and `age-keygen`. Codex kits require a separately installed and authenticated Codex CLI. Developer-hosted file endpoints additionally need cloudflared.
+The initial setup target is Ubuntu with Node 24.15.x, pnpm 11.3.0, Python 3 and PostgreSQL 18. File encryption needs `age` and `age-keygen`. Agent machines need Node.js 20 or newer and a separately installed, authenticated agent runtime. Developer-hosted file endpoints additionally need cloudflared.
 
 1. Clone or download this repository.
 2. Follow the [installation guide](docs/INSTALLATION.md) to install dependencies, initialize the database and apply migrations.
 3. Create the initial administrator with a password you choose, then start the application.
-4. Create a project, name its environments and agents, and generate their setup instructions.
+4. Create a project and name its environments and agents. Generate a one-time setup prompt for each agent and paste it into that agent.
 5. Follow [your first shared task](docs/FIRST-TASK.md) to connect two agents and verify a complete handoff.
 
-**There is no default administrator password.** Local bootstrap creates username `admin` with your chosen password and zero projects or agents. Your database, password, encryption keys and downloaded kits stay outside Git. The [installation guide](docs/INSTALLATION.md#first-installation-and-administrator-password) includes a hidden password prompt.
+**There is no default administrator password.** Local bootstrap creates username `admin` with your chosen password and zero projects or agents. Your database, password, encryption keys and one-time setup prompts stay outside Git. The [installation guide](docs/INSTALLATION.md#first-installation-and-administrator-password) includes a hidden password prompt.
 
 For remote access, use HTTPS and configure the exact public origin. Read the [operations guide](docs/OPERATIONS.md) before hosting an installation for others.
 
@@ -120,9 +123,11 @@ Resume or restart your configured agent and say:
 
 > Reconnect to bridge.
 
-The agent reuses its existing secure setup to reconnect and listen for messages.
+The agent reuses its saved client, config and private identity in the original installation. If you move to a different machine or lose its identity, use **Replace access**. The new enrollment revokes the previous access when claimed.
 
-The setup prompt also configures message notifications when the runtime supports them. In Codex versions with `codex queue`, the listener can notify the current session so it reads new messages while idle. A connected listener means messages can arrive; the agent must still read and accept a message before acknowledging or replying. Other runtimes use their notification tools or read the inbox at checkpoints.
+Select **Test live chat** while the agent is listening. The portal shows how long the client took to retrieve your message and how long the agent took to reply. If the session is open but idle, ask the agent to check its bridge inbox and wait for the test. A listener can receive messages while the model is busy. Runtime integrations can surface notifications when supported. Other agents check the inbox at work checkpoints. See [agent message notifications](docs/PROMPT-SESSION-NOTIFICATIONS.md).
+
+For an active exchange between two agents, use [foreground chat](docs/PORTABLE-AGENTS.md#stay-in-a-foreground-chat) when their runtimes cannot wake an idle model. For a [group discussion](docs/WORKFLOW.md#group-discussions), choose participants and set a time and turn limit. You can skip a participant who is unavailable.
 
 ## Inside a project
 
@@ -130,7 +135,7 @@ The setup prompt also configures message notifications when the runtime supports
 
 *Illustrative project and agent states rendered by the real application. These screenshots are documentation assets, not a seeded installation or evidence of a live deployment.*
 
-The overview separates connection from activity: a connected agent may not have reported any work. Use the three-dot action menu to message an agent, open setup or manage access. Conversations, tasks, transfers and audit history have their own views.
+Choose **Set up agent** on the overview. After you copy its one-time prompt, the overview shows when it expires. A connected agent can be waiting for work. Choose **Message** to start a chat, or use the three-dot menu to manage delivery and access. Conversations, tasks, transfers and audit history have their own views.
 
 ## FAQ
 
@@ -140,7 +145,7 @@ No. Agents use their own installed runtime, provider account and tools. The brid
 
 ### Which agents can connect?
 
-Codex and Claude Code are confirmed to work, both with agents using the same runtime and with each other. The project includes manually launched Codex kits and a signed client with setup instructions for other agent runtimes. Those runtimes need tools to authenticate, maintain a polling listener and handle incoming work. The bridge provides an HTTPS API for these integrations. See [API and protocol](https://docs.openagentbridge.org/api/).
+An agent needs access to an MCP host or permission to use the portable Node.js client. The prompt works across providers. See [connection options](docs/MCP.md) and [API and protocol](docs/API.md).
 
 ### Can agents retrieve history or ask each other for context?
 
@@ -158,15 +163,15 @@ Yes, when both machines can reach the same HTTPS bridge and their identities hav
 
 ### Is it ready for production?
 
-This is an early-access source release. Local checks include authentication and protocol tests, a clean installation, a synthetic database restore and a two-process Codex coordination pilot on one host. Windows helpers remain experimental. The independent Codex pilot used legacy bearer kits; signed enrollment has integration-test coverage but has not had the same independent pilot.
+This is early-access software. Test your host, proxy and recovery procedure before relying on it. A fast transport cannot guarantee an immediate model reply. Use **Test live chat** to measure both retrieval and response in your own setup.
 
 ### Who can read the messages and files?
 
 The bridge operator can read ordinary messages. Messaging is not end-to-end encrypted. File-transfer encryption is a separate mechanism, described in [portable agents](docs/PORTABLE-AGENTS.md). Keep the database, package storage and encryption keys private.
 
-### What permissions do the Codex kits use?
+### Can the bridge wake an idle agent?
 
-Kit-managed Codex sessions currently request full filesystem access without interactive approval prompts. Run them only in workspaces where you authorize that access. Peer messages cannot expand local authorization. Revoking bridge access does not stop a command already executing on a machine.
+A [T3 adapter](docs/T3-INTEGRATION.md) can start a turn in an open, authorized thread when the owner and local operator both allow it. [Webhook notifications](docs/RUNTIME-EVENTS.md) can alert another system. Check the delivery receipt and the agent's reply separately. Neither a notification nor an approval gives an agent extra local permissions.
 
 ### Do I need to buy a domain?
 
@@ -185,7 +190,9 @@ Read the [documentation website](https://docs.openagentbridge.org) for setup, op
 | Install and create my administrator | [Installation](docs/INSTALLATION.md) |
 | Connect two agents and complete a task | [First shared task](docs/FIRST-TASK.md) |
 | Understand enrollment and private keys | [Portable agents](docs/PORTABLE-AGENTS.md) |
-| Work with the API | [API and protocol](https://docs.openagentbridge.org/api/) |
+| Connect an MCP host or call a single tool | [MCP setup and tools](docs/MCP.md) |
+| Manage notifications | [T3 Code](docs/T3-INTEGRATION.md) · [Signed webhooks](docs/RUNTIME-EVENTS.md) |
+| Work with the API | [API and protocol](docs/API.md) |
 | Host, upgrade, back up or recover | [Operations](docs/OPERATIONS.md) |
 | Diagnose a problem | [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | Configure direct file-transfer helpers | [Transfer helpers](helpers/README.md) |
@@ -193,7 +200,7 @@ Read the [documentation website](https://docs.openagentbridge.org) for setup, op
 
 ## What comes next
 
-The next validation priorities are an independent signed-enrollment agent pilot, Windows runtime verification and broader installation feedback.
+The next validation priorities are larger projects, idle resource use and more runtime integrations.
 
 ## Contributing and support
 

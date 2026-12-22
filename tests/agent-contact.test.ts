@@ -1,9 +1,20 @@
 import {describe,it,expect} from 'vitest';
-import {nextContact} from '../src/lib/agent-contact-labels';
+import {agentReadiness,connectionSignal,nextContact} from '../src/lib/agent-contact-labels';
 import {agentStatus,type AgentStatus} from '../src/lib/agent-status';
 const now=Date.parse('2026-09-18T04:00:00Z');
 const status:AgentStatus={connection:'connected',work:'unknown',provisioned:true,reason:'',task_title:null,last_seen_at:new Date(now).toISOString(),sampled_at:new Date(now).toISOString()};
 describe('contact expectations',()=>{
+ it('distinguishes an idle open session from a closed agent and a live listener',()=>{
+  expect(connectionSignal({...status,connection:'disconnected',has_session:true})).toEqual({tone:'waiting',label:'Session open · Not listening'});
+  expect(connectionSignal({...status,connection:'setup_needed',access_mode:'pending'})).toEqual({tone:'waiting',label:'Waiting for registration'});
+  expect(connectionSignal({...status,connection:'blocked',has_session:true}).tone).toBe('blocked');
+  const agent={status:{...status,has_session:true}};
+  expect(agentReadiness(agent,false,now+75000)).toBe('Connected · Not listening');
+  expect(agentReadiness(agent,false,now+75001)).toBe('Session open · Not listening');
+  expect(agentReadiness({status:{...status,has_session:false,connection:'disconnected'}},false,now)).toBe('Offline');
+  expect(agentReadiness({status:{...status,contact:{mode:'sse',next_at:null,listening_until:new Date(now+1000).toISOString()}}},false,now)).toBe('Listening · SSE');
+  expect(agentReadiness(agent,true,now)).toBe('Status unavailable');
+ });
  it('counts down to overdue without resetting and expires disconnected evidence',()=>{
   const s={...status,contact:{mode:'short_poll' as const,interval_seconds:5,next_at:new Date(now+5000).toISOString(),listening_until:null}};
   expect(nextContact(s,now)).toBe('In about 5s');expect(nextContact(s,now+3000)).toBe('In about 2s');expect(nextContact(s,now+5000)).toBe('Overdue');expect(nextContact(s,now+75001)).toBe('Unknown');

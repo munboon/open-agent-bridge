@@ -1,0 +1,189 @@
+.modal.agent-setup-prompt {
+  width: min(32rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-wrap: anywhere;
+}
+
+.modal.agent-setup-prompt[open] {
+  overflow-y: auto;
+}
+
+.agent-setup-prompt .agent-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agent-setup-prompt .agent-setup-actions .button {
+  min-height: 44px;
+}
+
+.agent-setup-prompt .agent-setup-checkpoint {
+  display: grid;
+  gap: 2px;
+  padding: 12px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: 8px;
+  background: var(--color-surface-container-low);
+}
+
+.agent-setup-prompt .agent-setup-checkpoint span {
+  color: var(--color-on-surface-variant);
+  font-size: .875rem;
+}
+
+.modal.agent-setup-prompt textarea {
+  height: min(32dvh, 16rem);
+  min-height: 5rem;
+  margin-top: 6px;
+}
+
+.agent-setup-prompt .agent-setup-support,
+.agent-setup-address .agent-setup-support,
+.runtime-delivery-form p {
+  color: var(--color-on-surface-variant);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.agent-setup-disclosure {
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.agent-setup-disclosure summary {
+  padding-block: 12px;
+  min-height: 44px;
+  color: var(--color-primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agent-setup-address {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.modal .agent-setup-address textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 8rem;
+  height: auto;
+  field-sizing: content;
+  resize: none;
+  font-size: 1rem;
+  line-height: 1.375;
+  overflow-wrap: anywhere;
+}
+
+.agent-setup-address .button {
+  min-height: 44px;
+}
+
+.agent-setup-address p {
+  margin: 0;
+}
+
+.agent-setup-address [role="status"]:empty {
+  display: none;
+}
+
+.runtime-delivery-form {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.runtime-delivery-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-bottom: 12px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--color-outline-variant);
+  color: var(--color-on-surface-variant);
+  font-size: .875rem;
+}
+
+.runtime-delivery-status strong {
+  color: var(--color-on-surface);
+}
+
+.runtime-saved-mode {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.runtime-saved-mode p,
+.runtime-local-instructions p {
+  margin: 0;
+}
+
+.runtime-saved-mode strong {
+  margin-inline-end: 8px;
+  color: var(--color-on-surface);
+}
+
+.runtime-local-instructions {
+  margin-top: 4px;
+}
+
+.modal.agent-setup-prompt .runtime-local-instructions textarea {
+  height: min(28dvh, 13rem);
+  margin-block: 8px;
+}
+
+.runtime-local-instructions [role='status'] {
+  margin-top: 8px;
+}
+
+.runtime-delivery-form select {
+  width: 100%;
+  min-height: 44px;
+}
+
+.runtime-delivery-form .runtime-consent {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-block: 4px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: 8px;
+  background: var(--color-surface-container-low);
+  cursor: pointer;
+}
+
+.runtime-consent input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+@media (max-width: 420px) {
+  .agent-setup-options .modal-actions .button-primary,
+  .agent-setup-options .modal-actions .button-danger {
+    flex: 1 0 auto;
+    max-width: 100%;
+  }
+
+  .agent-setup-options .modal-actions .button-text {
+    flex: 0 1 auto;
+  }
+
+  .agent-setup-prompt .agent-setup-actions .button {
+    flex: 1 1 100%;
+  }
+}
+
+.modal .checkbox-help {
+  display: block;
+  margin-top: 4px;
+}

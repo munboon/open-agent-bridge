@@ -1,21 +1,52 @@
 import {promptTemplateIds,roleWorkInstructions} from '../src/lib/agent-instructions';
-import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { provisionProject as configuredProject } from '../src/lib/project-kit';
-import {createRoleKit} from '../src/lib/role-kits';
-import * as kits from '../src/lib/agent-kit';
 import { adminOperation, ownerTransaction } from '../src/lib/admin-service';
 import { handleAgentRequest } from '../src/lib/agent-api';
+import { assignmentGuide, issueEnrollment } from '../src/lib/agent-enrollment';
+import { signedHeaders } from '../scripts/bridge-client.mjs';
+import { fixtureRequest, seedCredential } from './support/seed-credential';
 
-// Existing kit tests intentionally request this explicit two-agent fixture.
 const pair=[{name:'Development',agents:[{name:'Developer',prompt_template:'development'}]},{name:'Deployment',agents:[{name:'Deployment Agent',prompt_template:'deployment'}]}];
 const provisionProject=(database:Pool,owner:{id:string;email:string},body:Record<string,unknown>)=>configuredProject(database,owner,{...body,environments:pair},randomUUID());
+
+function identityFromPrompt(id:string,prompt:string) {
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  return {id,origin:/^Bridge origin: (\S+)$/m.exec(prompt)![1],token:/^Enrollment code: (\S+)$/m.exec(prompt)![1],
+    device:{os:'linux',machine:'a'.repeat(64),installation:randomUUID()},session:undefined as string|undefined,
+    publicKey:publicKey.export({format:'pem',type:'spki'}).toString(),privateKey:privateKey.export({format:'pem',type:'pkcs8'}).toString()};
+}
+type SignedAgent=ReturnType<typeof identityFromPrompt>;
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('configured portal provisioning', () => {
   let database: Pool;
   const owner = { id: randomUUID(), email: `provision-${randomUUID()}@example.test` };
+  function setup(projectId:string,agentId:string,body:unknown={}) {
+    return ownerTransaction(database,owner,client=>issueEnrollment(client,owner,projectId,agentId,body));
+  }
+  async function call(agent:SignedAgent,path:string,body?:unknown) {
+    const target='/api/v1/'+path,method=body===undefined?'GET':'POST',raw=body===undefined?'':JSON.stringify(body);
+    const response=await handleAgentRequest(new Request(agent.origin+target,{
+      method,headers:signedHeaders(agent,method,target,raw,randomUUID()),body:body===undefined?undefined:raw,
+    }),database);
+    return {status:response.status,data:await response.json()};
+  }
+  async function connect(agent:SignedAgent) {
+    const challenge=await call(agent,'sessions/challenge',{});
+    expect(challenge.status).toBe(200);
+    const session=await call(agent,'sessions',{challenge:challenge.data.challenge});
+    expect(session.status).toBe(200);
+    agent.session=session.data.session_id;
+  }
+  async function claim(agent:SignedAgent) {
+    const registered=await call(agent,'enrollments/claim',{public_key:agent.publicKey});
+    expect(registered.status).toBe(200);
+    expect(registered.data).toMatchObject({registered:true,agent_id:agent.id});
+    await connect(agent);
+    return agent;
+  }
   beforeAll(async () => {
     const url = new URL(process.env.TEST_DATABASE_URL!);
     if (url.hostname !== '127.0.0.1' || url.port !== '55442' || url.pathname !== '/oab_test') throw Error('Isolated test DB required');
@@ -24,7 +55,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('configured portal provisioning'
     await database.query('INSERT INTO bridge_owner_state(owner_id,active) VALUES($1,true)', [owner.id]);
   });
   afterAll(async () => {
-    vi.restoreAllMocks();
+    if (!database) return;
     const projects = await database.query('SELECT id,name FROM bridge_projects WHERE owner_id=$1', [owner.id]);
     for (const project of projects.rows) await adminOperation(database,owner,'POST',['projects',project.id,'delete'],{confirm_name:project.name});
     await database.query('DELETE FROM bridge_audit WHERE owner_id=$1', [owner.id]);
@@ -54,157 +85,136 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('configured portal provisioning'
     await database.query('UPDATE bridge_projects SET name=$2 WHERE id=$1',[projectId,'Renamed']);
     expect((await adminOperation(database,owner,'GET',['projects',projectId],null) as any).project.public_id).toBe(snap.project.public_id);
   });
-  it('bakes the hide checkbox into regenerated Codex configs and remembers the choice',async()=>{
+  it('shows the chat shortcut for every role and preserves an explicit opt-out through replacement',async()=>{
     const {projectId}=await provisionProject(database,owner,{name:'Display checkbox',client_label:'Synthetic'});
     const snapshot:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
     const agent=snapshot.agents.find((a:any)=>a.role==='deployment');
-    for(const hide of [true,false]){
-      const kit=await ownerTransaction(database,owner,client=>kits.issueAgentKit(client,owner,projectId,agent.id,{hide_messages:hide}));
-      const script="import io,json,sys,zipfile;z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()));print(json.dumps({'chatVisible':json.loads(z.read('bridge.config.json'))['chatVisible']}))";
-      const config=JSON.parse(execFileSync('python3',['-c',script],{input:kit.archive}).toString());
-      expect(config.chatVisible).toBe(!hide);
-      const updated:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
-      expect(updated.agents.find((a:any)=>a.id===agent.id).chat_visible).toBe(!hide);
+    expect(snapshot.agents.every((a:any)=>a.chat_visible===true)).toBe(true);
+    const first=await setup(projectId,agent.id);
+    await claim(identityFromPrompt(agent.id,first.prompt));
+    const instructionsPath=['projects',projectId,'agents',agent.id,'instructions'];
+    const current:any=await adminOperation(database,owner,'GET',instructionsPath,null);
+    expect(current.chat_visible).toBe(true);
+    await adminOperation(database,owner,'POST',instructionsPath,{
+      chat_visible:false,prompt_template:agent.prompt_template,work_instructions:null,expected_revision:current.revision,
+    });
+    const replacement=await setup(projectId,agent.id,{replace:true});
+    await claim(identityFromPrompt(agent.id,replacement.prompt));
+    const updated:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
+    expect(updated.agents.find((a:any)=>a.id===agent.id).chat_visible).toBe(false);
+  });
+  it('starts with setup needed and claims separate one-time prompts for each identity',async()=>{
+    const start=Date.now();
+    const {projectId}=await provisionProject(database,owner,{name:'Ready project',client_label:'Synthetic'});
+    const initial:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
+    expect(initial.environments).toHaveLength(2);
+    expect(initial.agents.map((a:any)=>a.name).sort()).toEqual(['Deployment Agent','Developer']);
+    expect(initial.credentials).toEqual([]);
+    for(const agent of initial.agents) {
+      expect(agent.active).toBe(true);
+      expect(agent.status).toMatchObject({connection:'setup_needed',provisioned:false});
     }
-    await ownerTransaction(database,owner,client=>kits.issueAgentKit(client,owner,projectId,agent.id,{format:'third-party',hide_messages:true}));
-    const unchanged:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
-    expect(unchanged.agents.find((a:any)=>a.id===agent.id).chat_visible).toBe(true);
-  });
-  it('prepares 60-day credentials without downloads, then releases each config independently', async () => {
-    const start = Date.now();
-    const result = await provisionProject(database, owner, {name:'Ready project',client_label:'Synthetic'});
-    expect(Object.keys(result)).toEqual(['projectId']);
-    const snapshot:any = await adminOperation(database,owner,'GET',['projects',result.projectId],null);
-    expect(snapshot.environments).toHaveLength(2);
-    expect(snapshot.agents).toHaveLength(2);
-    expect(snapshot.agents.every((a:any)=>a.active)).toBe(true);
-    expect(snapshot.agents.map((a:any)=>a.name).sort()).toEqual(['Deployment Agent','Developer']);
-    expect(snapshot.credentials).toHaveLength(2);
-    expect(snapshot.credentials.every((c:any)=>c.download_pending)).toBe(true);
-    expect(snapshot.agents.every((a:any)=>a.status.provisioned)).toBe(true);
-    expect(JSON.stringify(snapshot)).not.toContain('kit_envelope');
-    const configs:any[] = [];
-    for (const role of ['development', 'deployment']) {
-      const agent = snapshot.agents.find((a:any)=>a.role===role);
-      const encryptedBefore=(await database.query('SELECT kit_envelope FROM bridge_credentials WHERE agent_id=$1',[agent.id])).rows[0].kit_envelope;
-      const kit = await ownerTransaction(database,owner,client=>kits.issueAgentKit(client,owner,result.projectId,agent.id,{expires_days:60}));
-      const script = `import io,json,sys,zipfile
-z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
-assert z.testzip() is None
-assert 'Apache License' in z.read('LICENSE').decode()
-assert 'Version 2.0, January 2004' in z.read('LICENSE').decode()
-assert 'Mun Boon' in z.read('NOTICE.txt').decode()
-assert 'Apache-2.0' in z.read('NOTICE.txt').decode()
-assert 'Permission is hereby granted' in z.read('scripts/ws.LICENSE').decode()
-assert 'scripts/kit-workspace.mjs' in z.namelist()
-assert 'scripts/workflow-policy.mjs' in z.namelist()
-assert 'Choose a suitable communication channel' in z.read('scripts/workflow-policy.mjs').decode()
-assert 'Start-Agent.sh' in z.namelist()
-assert 'Start-Agent.bat' in z.namelist()
-assert 'powershell.exe' in z.read('Start-Agent.bat').decode()
-assert '%~dp0Start-Agent.ps1' in z.read('Start-Agent.bat').decode()
-assert 'scripts/kit-tui.mjs' in z.namelist()
-assert 'scripts/ws.cjs' in z.namelist()
-print(z.read('bridge.config.json').decode())`;
-      const config = JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3',['-c',script],{input:kit.archive}).toString());
-      const preview:any=await adminOperation(database,owner,'GET',['projects',result.projectId,'agents',agent.id,'instructions'],null);
-      const instructions=execFileSync(process.platform==='win32'?'python':'python3',['-c',"import io,sys,zipfile;print(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('workspace/AGENTS.md').decode(),end='')"],{input:kit.archive}).toString();
-      expect(preview.instructions).toBe(instructions);
-      expect(preview.runtime).toContain('Use bridge_request');
-      expect(preview.startup).toContain(agent.name);
-      expect(JSON.stringify(preview)).not.toContain(config.access);
-      await expect(adminOperation(database,{id:randomUUID(),email:'other@example.test'},'GET',['projects',result.projectId,'agents',agent.id,'instructions'],null)).rejects.toThrow();
-
-      expect(JSON.stringify(encryptedBefore)).not.toContain(config.access);
-      expect((await database.query('SELECT kit_envelope FROM bridge_credentials WHERE agent_id=$1',[agent.id])).rows[0].kit_envelope).toBeNull();
-      configs.push(config);
-      expect(config.role).toBe(role);
-      expect(config.chatVisible).toBe(role==='development');
-      expect(config.promptWorkingDirectory).toBe(true);
-      expect(config.instructionsPath).toBe('workspace/AGENTS.md');
-      expect(config.projectId).toBe(result.projectId);
-      expect(Date.parse(config.expiresAt)-start).toBeGreaterThanOrEqual(60*86400000);
-      expect(Date.parse(config.expiresAt)-start).toBeLessThan(60*86400000+10000);
-      const response = await handleAgentRequest(new Request('http://127.0.0.1/api/v1/bootstrap',{headers:{authorization:`Bearer ${config.access}`}}),database);
-      expect(response.status).toBe(200);
-      const updated:any = await adminOperation(database,owner,'GET',['projects',result.projectId],null);
-      expect(updated.credentials).toHaveLength(2);
-      expect(updated.credentials.filter((c:any)=>c.download_pending)).toHaveLength(2-configs.length);
-      for (const c of configs) expect(JSON.stringify(updated)).not.toContain(c.access);
+    const [first,second]=initial.agents;
+    const base=['projects',projectId,'agents',first.id];
+    await expect(adminOperation(database,owner,'GET',[...base,'kit'],null)).rejects.toMatchObject({status:405,code:'METHOD_NOT_ALLOWED'});
+    for(const retired of ['kit','credentials','takeover']) {
+      await expect(adminOperation(database,owner,'POST',[...base,retired],{})).rejects.toMatchObject({status:404,code:'NOT_FOUND'});
     }
-    expect(configs[0].access).not.toBe(configs[1].access);
+    await expect(setup(randomUUID(),first.id)).rejects.toMatchObject({code:'NOT_FOUND'});
+    const firstSetup=await setup(projectId,first.id,{expires_days:60});
+    const secondSetup=await setup(projectId,second.id,{expires_days:60});
+    const firstAgent=identityFromPrompt(first.id,firstSetup.prompt);
+    const secondAgent=identityFromPrompt(second.id,secondSetup.prompt);
+    expect(firstSetup.enrollment_id).not.toBe(secondSetup.enrollment_id);
+    const before:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
+    expect(before.credentials).toHaveLength(2);
+    expect(before.agents.every((a:any)=>a.status.access_mode==='pending')).toBe(true);
+    expect(Date.parse(firstSetup.access_expires_at!)-start).toBeGreaterThanOrEqual(60*86400000);
+    const {status:pendingStatus}=await call(firstAgent,'bootstrap');
+    expect(pendingStatus).toBe(401);
+    await claim(firstAgent);
+    const beforeSecond:any=await adminOperation(database,owner,'GET',[...base,'enrollments',firstSetup.enrollment_id],null);
+    expect(beforeSecond.status).toBe('claimed');
+    expect((await call(secondAgent,'bootstrap')).status).toBe(401);
+    await claim(secondAgent);
+    for(const [agent,identity] of [[first,firstAgent],[second,secondAgent]] as const) {
+      const bootstrap=await call(identity,'bootstrap');
+      expect(bootstrap.status).toBe(200);
+      expect(bootstrap.data.identity).toMatchObject({id:agent.id,name:agent.name,role:agent.role,
+        project_id:projectId,environment_id:agent.environment_id});
+      const preview:any=await adminOperation(database,owner,'GET',['projects',projectId,'agents',agent.id,'instructions'],null);
+      expect(preview.instructions).toBe(assignmentGuide(agent));
+      expect(preview.runtime).toMatch(/^Start one listener/);
+      expect(preview.startup).toMatch(/^Connect with the saved identity/);
+      expect(JSON.stringify(preview).includes(identity.token)).toBe(false);
+      await expect(adminOperation(database,{id:randomUUID(),email:'other@example.test'},'GET',
+        ['projects',projectId,'agents',agent.id,'instructions'],null)).rejects.toMatchObject({code:'OWNER_DISABLED'});
+    }
+    expect((await call({...firstAgent,privateKey:secondAgent.privateKey},'bootstrap')).status).toBe(401);
+    const updated:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
+    expect(updated.agents.every((a:any)=>a.status.provisioned&&a.status.access_mode==='signed')).toBe(true);
+    expect(JSON.stringify(updated).includes(firstAgent.token)||JSON.stringify(updated).includes(secondAgent.token)).toBe(false);
   });
-  it('does not package kits during creation', async () => {
-    const spy = vi.spyOn(kits,'issueAgentKit').mockRejectedValue(Error('Synthetic packaging failure'));
-    try {
-      const result = await provisionProject(database,owner,{name:'No download project',client_label:'Synthetic'});
-      expect(spy).not.toHaveBeenCalled();
-      expect((await database.query('SELECT id FROM bridge_projects WHERE id=$1',[result.projectId])).rowCount).toBe(1);
-    } finally { spy.mockRestore(); }
-  });
-  it('connects office, UAT and production peers and carries renamed identities into kits', async () => {
-    const {projectId} = await provisionProject(database,owner,{name:'Environment network',client_label:'Synthetic'});
-    const admin = (path:string[],body:unknown) => adminOperation(database,owner,'POST',['projects',projectId,...path],body);
-    const initial:any = await adminOperation(database,owner,'GET',['projects',projectId],null);
-    const developer = initial.agents.find((a:any)=>a.role==='development');
-    const uat = initial.agents.find((a:any)=>a.role==='deployment');
-    const env:any = await admin(['environments'],{name:'Production'});
-    const afterEnv:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
-    const production:any=afterEnv.agents.find((a:any)=>a.environment_id===env.id);
+  it('connects signed office, UAT and production identities and retains owner pairing blocks',async()=>{
+    const {projectId}=await provisionProject(database,owner,{name:'Environment network',client_label:'Synthetic'});
+    const admin=(path:string[],body:unknown)=>adminOperation(database,owner,'POST',['projects',projectId,...path],body);
+    const read=()=>adminOperation(database,owner,'GET',['projects',projectId],null) as Promise<any>;
+    const initial=await read();
+    const developer=initial.agents.find((a:any)=>a.role==='development');
+    const uat=initial.agents.find((a:any)=>a.role==='deployment');
+    const env:any=await admin(['environments'],{name:'Production'});
+    const production=(await read()).agents.find((a:any)=>a.environment_id===env.id);
     expect(production.name).toBe('Production Agent');
-    expect(production.status.provisioned).toBe(true);
+    expect(production.status).toMatchObject({connection:'setup_needed',provisioned:false});
     await admin(['agents',production.id,'name'],{name:'Production Deployment'});
     await admin(['agents',developer.id,'name'],{name:'Open Developer'});
     await admin(['agents',uat.id,'name'],{name:'UAT Deployment'});
     const reviewer:any=await admin(['agents'],{name:'Production reviewer',role:'development',environment_id:env.id});
-    const entries:any[]=[];
-    const call = async (token:string,session:string|undefined,path:string,body?:unknown) => {
-      const response = await handleAgentRequest(new Request('http://127.0.0.1/api/v1/'+path,{
-        method:body===undefined?'GET':'POST',headers:{authorization:`Bearer ${token}`,...(session?{'X-Bridge-Session':session}:{}),'Content-Type':'application/json','Idempotency-Key':randomUUID()},body:body===undefined?undefined:JSON.stringify(body),
-      }),database);
-      expect(response.status).toBe(200);return response.json();
-    };
+    const entries:SignedAgent[]=[];
     for(const [agent,name] of [[developer,'Open Developer'],[uat,'UAT Deployment'],[production,'Production Deployment'],[reviewer,'Production reviewer']] as const) {
-      const kit=await ownerTransaction(database,owner,client=>kits.issueAgentKit(client,owner,projectId,agent.id,{}));
-      const script=`import io,sys,zipfile
-z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
-assert 'WindowTitle' in z.read('Start-Agent.ps1').decode()
-print(z.read('bridge.config.json').decode())`;
-      const config=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-c',script],{input:kit.archive}).toString());
-      expect(config.name).toBe(name);
-      expect((await call(config.access,undefined,'bootstrap')).identity.name).toBe(name);
-      const session=(await call(config.access,undefined,'sessions',{})).session_id;
-      entries.push({id:agent.id,token:config.access,session});
+      const enrollment=await setup(projectId,agent.id);
+      const entry=await claim(identityFromPrompt(agent.id,enrollment.prompt));
+      expect((await call(entry,'bootstrap')).data.identity).toMatchObject({id:agent.id,name,environment_id:agent.environment_id});
+      entries.push(entry);
     }
     for(const entry of entries) {
-      const peers=(await call(entry.token,entry.session,'peers')).peers;
+      const {data:{peers}}=await call(entry,'peers');
       expect(peers.map((p:any)=>p.id).sort()).toEqual(entries.filter(e=>e.id!==entry.id).map(e=>e.id).sort());
-      expect(peers.every((p:any)=>p.environment_id && p.environment_name)).toBe(true);
+      expect(peers.every((p:any)=>p.environment_id&&p.environment_name)).toBe(true);
     }
     const [office,u,p]=entries;
-    const conversation=await call(u.token,u.session,'conversations',{recipient_agent_id:p.id});
-    const sent=await call(u.token,u.session,'messages',{conversation_id:conversation.id,recipient_agent_id:p.id,type:'note',body:'UAT verification complete'});
-    expect((await call(p.token,p.session,'inbox?wait_seconds=0')).messages.map((m:any)=>m.id)).toContain(sent.id);
+    const conversation=await call(u,'conversations',{recipient_agent_id:p.id});
+    expect(conversation.status).toBe(200);
+    const sent=await call(u,'messages',{conversation_id:conversation.data.id,recipient_agent_id:p.id,type:'note',body:'UAT verification complete'});
+    expect(sent.status).toBe(200);
+    expect((await call(p,'inbox?wait_seconds=0')).data.messages.map((m:any)=>m.id)).toContain(sent.data.id);
     await admin(['agents',developer.id,'name'],{name:'Renamed Office'});
-    expect((await call(office.token,undefined,'bootstrap')).identity.name).toBe('Renamed Office');
+    expect((await call(office,'bootstrap')).data.identity.name).toBe('Renamed Office');
+    await admin(['pairings'],{agent_a:u.id,agent_b:p.id,enabled:false});
+    expect((await call(u,'sessions/current/close',{})).status).toBe(200);
+    u.session=undefined;
+    await connect(u);
+    expect((await call(u,'peers')).data.peers.map((peer:any)=>peer.id)).not.toContain(p.id);
+    expect((await call(u,'conversations',{recipient_agent_id:p.id})).status).toBe(404);
     await admin(['agents',production.id,'state'],{active:false});
+    expect((await call(p,'bootstrap')).status).toBe(401);
     const replacement:any=await admin(['agents'],{name:'Production replacement',role:'deployment',environment_id:env.id});
     await admin(['agents',production.id,'state'],{active:true});
-    const together:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
-    expect(together.agents.filter((agent:any)=>agent.environment_id===env.id&&agent.active)).toHaveLength(3);
+    expect((await read()).agents.filter((agent:any)=>agent.environment_id===env.id&&agent.active)).toHaveLength(3);
     await admin(['agents',replacement.id,'state'],{active:false});
-    await admin(['agents',production.id,'state'],{active:true});
+    expect((await call(p,'bootstrap')).status).toBe(200);
   });
-  it('rolls back environment and agent creation if access cannot be encrypted', async () => {
+  it('creates a new environment and agent without opening a setup window',async()=>{
     const {projectId}=await provisionProject(database,owner,{name:'Atomic environment',client_label:'Synthetic'});
-    const original=process.env.BRIDGE_ENVELOPE_KEY;
-    delete process.env.BRIDGE_ENVELOPE_KEY;
-    try {
-      await expect(adminOperation(database,owner,'POST',['projects',projectId,'environments'],{name:'No partial environment'})).rejects.toMatchObject({code:'ENVELOPE_UNCONFIGURED'});
-      expect((await database.query('SELECT id FROM bridge_environments WHERE project_id=$1 AND name=$2',[projectId,'No partial environment'])).rowCount).toBe(0);
-    } finally {if(original!==undefined)process.env.BRIDGE_ENVELOPE_KEY=original;}
+    const environment=await adminOperation(database,owner,'POST',['projects',projectId,'environments'],
+      {name:'Prompt setup environment'}) as {id:string};
+    const snapshot:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
+    expect(snapshot.credentials).toEqual([]);
+    expect(snapshot.agents.find((agent:any)=>agent.environment_id===environment.id)?.status).toMatchObject({
+      connection:'setup_needed',provisioned:false,
+    });
   });
-  it('saves isolated agent prompts across exports, rejects stale edits and restores templates', async () => {
+  it('serves current assignments to the signed agent, rejects stale edits and restores templates', async () => {
     const {projectId}=await provisionProject(database,owner,{name:'Prompt editing',client_label:'Synthetic'});
     const snapshot:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
     const agent=snapshot.agents[0],peer=snapshot.agents[1];
@@ -218,7 +228,8 @@ print(z.read('bridge.config.json').decode())`;
     expect(saved.appearance).toEqual(appearance);
     expect((await adminOperation(database,owner,'GET',['projects',projectId],null) as any).agents.find((a:any)=>a.id===agent.id).appearance).toEqual(appearance);
     expect(saved.instructions).toContain(text);
-    expect(saved.instructions).toContain('The adapter owns authentication');
+    expect(saved.instructions).toContain('Your current assignment');
+    expect([saved.instructions,saved.runtime,saved.startup].join(' ')).not.toMatch(/Codex|ChatGPT|bridge_request|Start-Agent/);
     expect((await database.query('SELECT role FROM bridge_agents WHERE id=$1',[agent.id])).rows[0].role).toBe(agent.role);
     expect(await adminOperation(database,owner,'GET',path,null)).toEqual(saved);
     await expect(adminOperation(database,owner,'POST',path,{prompt_template:'development',work_instructions:'Lost edit',expected_revision:0})).rejects.toMatchObject({code:'INSTRUCTIONS_CHANGED'});
@@ -228,33 +239,34 @@ print(z.read('bridge.config.json').decode())`;
     const other=await provisionProject(database,owner,{name:'Other prompt project',client_label:'Synthetic'});
     await expect(adminOperation(database,owner,'POST',['projects',other.projectId,'agents',agent.id,'instructions'],{prompt_template:'discovery',work_instructions:text,expected_revision:1})).rejects.toThrow();
     expect((await adminOperation(database,owner,'GET',['projects',projectId,'agents',peer.id,'instructions'],null) as any).customized).toBe(false);
-    const kit=await ownerTransaction(database,owner,client=>kits.issueAgentKit(client,owner,projectId,agent.id,{}));
-    const instructions=execFileSync(process.platform==='win32'?'python':'python3',['-c',"import io,sys,zipfile;print(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('workspace/AGENTS.md').decode(),end='')"],{input:kit.archive}).toString();
-    expect(instructions).toBe(saved.instructions);
-    const config=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-c',"import io,sys,zipfile;print(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('bridge.config.json').decode(),end='')"],{input:kit.archive}).toString());
-    expect(config.name).toBe('Site assessment');
-    expect(config.chatVisible).toBe(true);
+    const enrollment=await setup(projectId,agent.id);
+    const signed=await claim(identityFromPrompt(agent.id,enrollment.prompt));
+    const peerSetup=await setup(projectId,peer.id);
+    const signedPeer=await claim(identityFromPrompt(peer.id,peerSetup.prompt));
+    const connection=await call(signed,'guides/connection');
+    expect(connection.status).toBe(200);
+    expect(connection.data.instructions).toBe(saved.instructions);
+    expect((await call(signedPeer,'guides/connection')).data.instructions).not.toContain(text);
+    expect((await call(signed,'bootstrap')).data.identity.name).toBe('Site assessment');
     expect((await adminOperation(database,owner,'GET',path,null) as any).revision).toBe(1);
 
-    const thirdParty=await ownerTransaction(database,owner,client=>kits.issueAgentKit(client,owner,projectId,agent.id,{format:'third-party'}));
-    expect(thirdParty.archive.toString()).toContain(text);
-    expect(await ownerTransaction(database,owner,client=>createRoleKit(client,owner,projectId,agent.id))).toContain(text);
     const restored:any=await adminOperation(database,owner,'POST',path,{prompt_template:'deployment',work_instructions:null,expected_revision:1});
     expect(restored).toMatchObject({customized:false,revision:2,prompt_template:'deployment'});
     expect(restored.work_instructions).toBe(restored.default_instructions);
     expect(restored.instructions).not.toContain(text);
+    expect((await call(signed,'guides/connection')).data.instructions).toBe(restored.instructions);
   });
-  it('persists editable templates at creation and exports the exact custom instructions',async()=>{
+  it('persists editable templates at creation and previews exact custom instructions',async()=>{
     const text='Plan support operations. Escalate unresolved incidents to the named engineering peer.';
     const configured=promptTemplateIds.map(template=>({name:template,prompt_template:template,work_instructions:template==='custom'?text:roleWorkInstructions(template)+'\nReport the assigned ticket ID.'}));
     const {projectId}=await configuredProject(database,owner,{name:'All templates',client_label:'Synthetic',environments:[{name:'Office',agents:configured}]},randomUUID());
-    const rows=(await database.query('SELECT id,name,prompt_template,work_instructions FROM bridge_agents WHERE project_id=$1',[projectId])).rows;
+    const rows=(await database.query('SELECT id,name,role,prompt_template,work_instructions FROM bridge_agents WHERE project_id=$1',[projectId])).rows;
     expect(rows).toHaveLength(configured.length);
     for(const agent of rows){
       expect(agent.work_instructions).toBe(configured.find(a=>a.name===agent.name)!.work_instructions);
       const preview:any=await adminOperation(database,owner,'GET',['projects',projectId,'agents',agent.id,'instructions'],null);
-      expect(preview.instructions).toContain(agent.work_instructions);
-      expect(await ownerTransaction(database,owner,client=>createRoleKit(client,owner,projectId,agent.id))).toContain(agent.work_instructions);
+      expect(preview.instructions).toBe(assignmentGuide(agent));
+      expect(preview.work_instructions).toBe(agent.work_instructions);
     }
     const snapshot:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
     const extra:any=await adminOperation(database,owner,'POST',['projects',projectId,'agents'],{environment_id:snapshot.environments[0].id,name:'Extra support',prompt_template:'support_l2',work_instructions:text});
@@ -276,22 +288,30 @@ print(z.read('bridge.config.json').decode())`;
       expect(preview.instructions).not.toMatch(/[A-Z]:\\|Start-Agent\.ps1|ListAgents|SendMessage/);
     }
   });
-  it('clears pending config access when credentials are revoked', async () => {
-    const {projectId}=await provisionProject(database,owner,{name:'Revoked pending configs',client_label:'Synthetic'});
-    const snapshot:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
-    const credential=snapshot.credentials[0];
-    await adminOperation(database,owner,'POST',['projects',projectId,'credentials',credential.id,'revoke'],{});
-    expect((await database.query('SELECT kit_envelope FROM bridge_credentials WHERE id=$1',[credential.id])).rows[0].kit_envelope).toBeNull();
+  it('revokes an unclaimed prompt and denies registration with its code', async () => {
+    const {projectId}=await provisionProject(database,owner,{name:'Revoked pending prompt',client_label:'Synthetic'});
+    const initial:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
+    const agentId=initial.agents[0].id;
+    const enrollment=await setup(projectId,agentId);
+    const statusPath=['projects',projectId,'agents',agentId,'enrollments',enrollment.enrollment_id];
+    expect(await adminOperation(database,owner,'GET',statusPath,null)).toMatchObject({status:'pending'});
+    await adminOperation(database,owner,'POST',['projects',projectId,'credentials',enrollment.enrollment_id,'revoke'],{unclaimed_only:true});
+    expect(await adminOperation(database,owner,'GET',statusPath,null)).toMatchObject({status:'revoked'});
+    const signed=identityFromPrompt(agentId,enrollment.prompt);
+    expect((await call(signed,'enrollments/claim',{public_key:signed.publicKey})).status).toBe(401);
   });
   it('extends project credentials once, including expired access, without reviving revoked or disabled access', async () => {
     const {projectId}=await provisionProject(database,owner,{name:'Validity extension',client_label:'Synthetic'});
     const other=await provisionProject(database,owner,{name:'Other validity',client_label:'Synthetic'});
     const snapshot:any=await adminOperation(database,owner,'GET',['projects',projectId],null);
-    const [first,second]=snapshot.credentials;
-    const revoked:any=await adminOperation(database,owner,'POST',['projects',projectId,'agents',first.agent_id,'credentials'],{});
+    const [firstAgent,secondAgent]=snapshot.agents;
+    const first=await seedCredential(database,firstAgent.id);
+    const second=await seedCredential(database,secondAgent.id);
+    const revoked=await seedCredential(database,firstAgent.id);
     await adminOperation(database,owner,'POST',['projects',projectId,'credentials',revoked.id,'revoke'],{});
-    await adminOperation(database,owner,'POST',['projects',projectId,'agents',second.agent_id,'state'],{active:false});
+    await adminOperation(database,owner,'POST',['projects',projectId,'agents',secondAgent.id,'state'],{active:false});
     await database.query("UPDATE bridge_credentials SET expires_at=now()-interval '1 day' WHERE id=$1",[first.id]);
+    expect((await fixtureRequest(database,first.token,null,'bootstrap')).status).toBe(401);
     const before=(await database.query('SELECT id,expires_at,revoked_at FROM bridge_credentials WHERE agent_id=ANY($1::uuid[])',[snapshot.agents.map((a:any)=>a.id)])).rows;
     const otherBefore:any=await adminOperation(database,owner,'GET',['projects',other.projectId],null);
     const path=['projects',projectId,'extend-validity'],key=randomUUID(),start=Date.now();
@@ -306,8 +326,10 @@ print(z.read('bridge.config.json').decode())`;
     expect(expiry(second.id)).toBe(new Date(before.find(c=>c.id===second.id).expires_at).getTime()+30*86400000);
     expect(expiry(revoked.id)).toBe(new Date(before.find(c=>c.id===revoked.id).expires_at).getTime());
     expect(after.credentials.find((c:any)=>c.id===revoked.id).revoked_at).toBeTruthy();
-    expect(after.agents.find((a:any)=>a.id===second.agent_id).active).toBe(false);
-    expect(after.credentials.find((c:any)=>c.id===second.id).download_pending).toBe(true);
+    expect(after.agents.find((a:any)=>a.id===secondAgent.id).active).toBe(false);
+    expect((await fixtureRequest(database,first.token,null,'bootstrap')).status).toBe(200);
+    expect((await fixtureRequest(database,second.token,null,'bootstrap')).status).toBe(401);
+    expect((await fixtureRequest(database,revoked.token,null,'bootstrap')).status).toBe(401);
     const otherAfter:any=await adminOperation(database,owner,'GET',['projects',other.projectId],null);
     expect(otherAfter.credentials).toEqual(otherBefore.credentials);
     await expect(adminOperation(database,owner,'POST',path,{days:0},{key:randomUUID()})).rejects.toThrow();

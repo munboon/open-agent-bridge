@@ -1,8 +1,18 @@
 import type { AgentStatus } from './agent-status';
 
-type Credential = { agent_id: string; expires_at: string | null; revoked_at: string | null };
+type Credential = { agent_id: string; expires_at: string | null; revoked_at: string | null; claim_before?: string | null };
+
+export function credentialStatus(credential: Credential, now: number) {
+  if (credential.revoked_at) return 'Revoked';
+  const expired = credential.expires_at !== null && Date.parse(credential.expires_at) <= now;
+  if (credential.claim_before) {
+    return expired || Date.parse(credential.claim_before) <= now ? 'Prompt expired' : 'Waiting for registration';
+  }
+  return expired ? 'Expired' : 'Valid';
+}
+
 export function agentValidity(agentId: string, credentials: Credential[], now: number) {
-  const active = credentials.filter(c => c.agent_id === agentId && !c.revoked_at);
+  const active = credentials.filter(c => c.agent_id === agentId && !c.revoked_at && !c.claim_before);
   const unlimited = active.filter(c => c.expires_at === null);
   const available = active.filter((c): c is Credential & { expires_at: string } => c.expires_at !== null)
     .map(c => new Date(c.expires_at).getTime()).filter(Number.isFinite).sort((a,b) => a-b);

@@ -20,7 +20,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('release readiness',()=> {
     const response=await GET();expect(response.status).toBe(503);expect(await response.json()).toEqual({ready:false});
     process.env.BETTER_AUTH_URL='https://bridge.example.test';
   });
-  it.each(['021-device-binding.sql','022-agent-contact.sql','023-unlimited-agent-access.sql','024-project-board.sql','025-board-owner-reads.sql'])('does not report ready without %s',async(name)=> {
+  it.each([
+    '021-device-binding.sql',
+    '022-agent-contact.sql',
+    '023-unlimited-agent-access.sql',
+    '024-project-board.sql',
+    '025-board-owner-reads.sql',
+    '027-live-conversations.sql',
+    '028-discussion-skips.sql',
+    '029-live-agent-events.sql',
+    '030-agent-runtime.sql',
+    '031-workflows.sql',
+    '032-owner-decisions.sql',
+    '033-file-key-replacement.sql',
+  ])('does not report ready without %s',async(name)=> {
     const saved=(await pool.query('DELETE FROM bridge_migrations WHERE name=$1 RETURNING *',[name])).rows[0];
     expect(saved).toBeTruthy();
     try {

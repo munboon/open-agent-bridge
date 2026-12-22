@@ -1,5 +1,5 @@
 /** Synthetic-only restore drill. Never accepts a database URL or existing database name. */
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { Pool } from 'pg';
 import { agentTransaction, digest, newCredential } from '../src/lib/agent-auth';
+import { proofFrom } from '../src/lib/request-proof';
+import { signedHeaders } from './bridge-client.mjs';
 import { BridgeError } from '../src/lib/protocol';
 import { taskMutation } from '../src/lib/tasks';
 import { prepareGlobalRestore } from './maintain';
@@ -18,6 +20,25 @@ const runId=new Date().toISOString().replace(/[-:TZ.]/g,'').slice(0,17)+'_'+rand
 const sourceName=`oab_drill_source_${runId}`, restoredName=`oab_drill_restored_${runId}`;
 const archiveDir=join(local,'restore-drills',runId), keyDir=join(local,'restore-keys');
 let stage='preflight';
+
+// Keep the synthetic key in memory. The restored database only has the public half.
+async function drillInstallation(database:Pool,agent:string,session:string) {
+  assert.ok([sourceName,restoredName].includes(String(database.options.database)));
+  const credential=newCredential();
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const device={os:'win32',machine:randomBytes(32).toString('hex'),installation:randomUUID()};
+  await database.query(`INSERT INTO bridge_credentials
+    (id,agent_id,digest,expires_at,enrollment_expires_at,public_key,bound_at,device_required,device_binding)
+    VALUES($1,$2,$3,now()+interval '1 day',now()+interval '30 minutes',$4,now(),true,$5)`,
+    [credential.id,agent,credential.digest,publicKey.export({format:'pem',type:'spki'}),JSON.stringify(device)]);
+  await database.query('UPDATE bridge_agents SET key_bound=true,session_id=$2 WHERE id=$1',[agent,session]);
+  return ()=>{
+    const target='/api/v1/bootstrap';
+    const headers=signedHeaders({token:credential.token,session,device,privateKey},'GET',target);
+    const proof=proofFrom(new Request('http://127.0.0.1'+target,{headers}),Buffer.alloc(0));
+    return {token:credential.token,session,proof};
+  };
+}
 
 function tool(executable:string,args:string[],environment:NodeJS.ProcessEnv,input?:Buffer):Promise<Buffer> {
   return new Promise((resolveOutput,reject)=>{
@@ -90,7 +111,7 @@ async function main(){
     await source.query('COMMIT');
     stage='synthetic-source-fixture';
     const owner=randomUUID(),project=randomUUID(),environment=randomUUID(),dev=randomUUID(),deploy=randomUUID(),convo=randomUUID(),claim=randomUUID(),cancel=randomUUID(),completed=randomUUID(),transfer=randomUUID(),offer=randomUUID();
-    const session=randomUUID(),credential=newCredential();
+    const session=randomUUID();
     await source.query('INSERT INTO "user"(id,name,email,"createdAt","updatedAt","twoFactorEnabled") VALUES($1,\'Synthetic restore owner\',$2,now(),now(),true)',[owner,`${owner}@example.invalid`]);
     await source.query('INSERT INTO bridge_owner_state(owner_id) VALUES($1)',[owner]);
     await source.query('INSERT INTO "session"(id,"expiresAt",token,"createdAt","updatedAt","userId","bridgeMfaVerified") VALUES($1,now()+interval \'1 day\',$2,now(),now(),$3,true)',[randomUUID(),randomBytes(32).toString('hex'),owner]);
@@ -98,7 +119,7 @@ async function main(){
     await source.query("INSERT INTO bridge_projects(id,owner_id,name,client_label) VALUES($1,$2,'Restore drill','Synthetic only')",[project,owner]);
     await source.query("INSERT INTO bridge_environments(id,project_id,name) VALUES($1,$2,'Isolated')",[environment,project]);
     for(const [id,role]of [[dev,'development'],[deploy,'deployment']])await source.query('INSERT INTO bridge_agents(id,project_id,environment_id,name,role,generation,session_id,takeover_digest) VALUES($1,$2,$3,$4,$4,3,$5,$6)',[id,project,environment,role,id===deploy?session:randomUUID(),digest(randomBytes(32).toString('hex'))]);
-    await source.query("INSERT INTO bridge_credentials(id,agent_id,digest,expires_at) VALUES($1,$2,$3,now()+interval '1 day')",[credential.id,deploy,credential.digest]);
+    const sourceAccess=await drillInstallation(source,deploy,session);
     const[a,b]=[dev,deploy].sort();
     await source.query('INSERT INTO bridge_pairings(project_id,environment_id,agent_a,agent_b) VALUES($1,$2,$3,$4)',[project,environment,a,b]);
     await source.query('INSERT INTO bridge_conversations(id,project_id,environment_id,agent_a,agent_b,next_sequence) VALUES($1,$2,$3,$4,$5,2)',[convo,project,environment,a,b]);
@@ -108,7 +129,7 @@ async function main(){
     await source.query("INSERT INTO bridge_offers(id,transfer_id,origin,envelope,expires_at) VALUES($1,$2,'https://synthetic.example.invalid',$3,now()+interval '1 hour')",[offer,transfer,{ciphertext:'synthetic placeholder; not a usable token'}]);
     await source.query('UPDATE bridge_transfers SET current_offer_id=$2 WHERE id=$1',[transfer,offer]);
     await source.query("INSERT INTO bridge_idempotency(actor_id,operation,key_digest,request_digest,response) VALUES($1,'synthetic', $2,$3,$4)",[deploy,digest(randomUUID()),digest('{}'),{claim_generation:1}]);
-    await agentTransaction(source,{token:credential.token,session},async()=>true);
+    await agentTransaction(source,sourceAccess(),async()=>true);
     stage='dump-and-encrypted-archive';
     await mkdir(archiveDir,{recursive:true});await mkdir(keyDir,{recursive:true});await preflight();
     const dumpVersion=(await tool(join(binaries,'pg_dump.exe'),['--version'],pgEnv)).toString().trim();
@@ -128,10 +149,10 @@ async function main(){
     await tool(join(binaries,'pg_restore.exe'),['--no-password','--no-owner','--no-acl','--exit-on-error','--single-transaction','--dbname',restoredName],pgEnv,recoveredArchive);
     assert.deepEqual((await restored.query('SELECT name,digest FROM bridge_migrations ORDER BY name')).rows,(await source.query('SELECT name,digest FROM bridge_migrations ORDER BY name')).rows);
     assert.equal((await restored.query('SELECT body FROM bridge_messages')).rows[0].body,'Synthetic durable recovery context');
-    await agentTransaction(restored,{token:credential.token,session},async()=>true);
+    await agentTransaction(restored,sourceAccess(),async()=>true);
     stage='postrestore-invalidation';
     const invalidation=await prepareGlobalRestore(restored,{confirm:'DISABLE_RESTORED_ACCESS'});
-    await assert.rejects(agentTransaction(restored,{token:credential.token,session},async()=>true),error=>error instanceof BridgeError&&error.status===401);
+    await assert.rejects(agentTransaction(restored,sourceAccess(),async()=>true),error=>error instanceof BridgeError&&error.status===401);
     assert.equal((await restored.query('SELECT count(*) FROM "session"')).rows[0].count,'0');
     assert.equal((await restored.query('SELECT count(*) FROM verification')).rows[0].count,'0');
     assert.equal((await restored.query('SELECT state FROM bridge_projects')).rows[0].state,'paused');
@@ -144,23 +165,20 @@ async function main(){
     assert.deepEqual((await restored.query('SELECT retired,response FROM bridge_idempotency')).rows[0],{retired:true,response:{}});
     stage='claims-reconciliation';
     // Simulate deliberate owner reprovisioning only in the isolated restored fixture. Project stays paused.
-    const replacement=newCredential(),replacementSession=randomUUID();
-    await restored.query("INSERT INTO bridge_credentials(id,agent_id,digest,expires_at) VALUES($1,$2,$3,now()+interval '1 day')",[replacement.id,deploy,replacement.digest]);
-    await restored.query('UPDATE bridge_agents SET session_id=$2 WHERE id=$1',[deploy,replacementSession]);
-    const access={token:replacement.token,session:replacementSession};
-    await assert.rejects(agentTransaction(restored,access,(client,who)=>taskMutation(client,who,claim,'renew',{claim_generation:1})),error=>error instanceof BridgeError&&error.code==='CLAIM_STALE');
-    await assert.rejects(agentTransaction(restored,access,(client,who)=>taskMutation(client,who,claim,'reconcile',{outcome:'continue',evidence:'Synthetic local stop confirmed',local_operation_stopped:true})),error=>error instanceof BridgeError&&error.code==='PROJECT_PAUSED');
-    const reconciled=await agentTransaction(restored,access,(client,who)=>taskMutation(client,who,claim,'reconcile',{outcome:'completed',evidence:'Synthetic fixture checkpoint verified; no local command ran.'}));
+    const access=await drillInstallation(restored,deploy,randomUUID());
+    await assert.rejects(agentTransaction(restored,access(),(client,who)=>taskMutation(client,who,claim,'renew',{claim_generation:1})),error=>error instanceof BridgeError&&error.code==='CLAIM_STALE');
+    await assert.rejects(agentTransaction(restored,access(),(client,who)=>taskMutation(client,who,claim,'reconcile',{outcome:'continue',evidence:'Synthetic local stop confirmed',local_operation_stopped:true})),error=>error instanceof BridgeError&&error.code==='PROJECT_PAUSED');
+    const reconciled=await agentTransaction(restored,access(),(client,who)=>taskMutation(client,who,claim,'reconcile',{outcome:'completed',evidence:'Synthetic fixture checkpoint verified; no local command ran.'}));
     assert.equal(reconciled.task.state,'completed');
-    const cancelled=await agentTransaction(restored,access,(client,who)=>taskMutation(client,who,cancel,'reconcile',{outcome:'cancelled',evidence:'Synthetic fixture confirms no local operation exists.',local_operation_stopped:true}));
+    const cancelled=await agentTransaction(restored,access(),(client,who)=>taskMutation(client,who,cancel,'reconcile',{outcome:'cancelled',evidence:'Synthetic fixture confirms no local operation exists.',local_operation_stopped:true}));
     assert.equal(cancelled.task.state,'cancelled');
     // Finish with restored access disabled, including the temporary drill-only replacement credential.
     await prepareGlobalRestore(restored,{confirm:'DISABLE_RESTORED_ACCESS'});
-    await agentTransaction(source,{token:credential.token,session},async()=>true);
+    await agentTransaction(source,sourceAccess(),async()=>true);
     assert.equal((await source.query('SELECT state FROM bridge_projects')).rows[0].state,'active');
     assert.equal((await source.query('SELECT state FROM bridge_tasks WHERE id=$1',[claim])).rows[0].state,'claimed');
     const sourceFiles=[];
-    for(const name of ['scripts/restore-drill.ts','scripts/maintain.ts','src/lib/agent-auth.ts','src/lib/tasks.ts'])sourceFiles.push({name,sha256:createHash('sha256').update(await readFile(join(root,name))).digest('hex')});
+    for(const name of ['scripts/restore-drill.ts','scripts/maintain.ts','src/lib/agent-auth.ts','src/lib/request-proof.ts','scripts/bridge-client.mjs','src/lib/tasks.ts'])sourceFiles.push({name,sha256:createHash('sha256').update(await readFile(join(root,name))).digest('hex')});
     let revision:string|null=null;try{revision=(await tool('git.exe',['-C',root,'rev-parse','--verify','HEAD'],process.env)).toString().trim();}catch{/* An initial uncommitted repository has no revision; file hashes remain authoritative. */}
     const report={run_id:runId,completed_at:new Date().toISOString(),source_revision:revision,source_files:sourceFiles,cluster:{host:identity.host,port:identity.port,data_path:identity.path,server_version:identity.version},pg_dump:dumpVersion,source_database:sourceName,restored_database:restoredName,backup_path:backupPath,key_path:keyPath,archive_bytes:archive.length,encrypted_bytes:encrypted.length,archive_sha256:createHash('sha256').update(archive).digest('hex'),encrypted_sha256:createHash('sha256').update(encrypted).digest('hex'),migrations,invalidation,checks:{archive_authenticated_decryption:true,migrations_and_message_restored:true,old_key_accepted_before_invalidation:true,old_key_rejected_after_invalidation:true,human_sessions_and_challenges_removed:true,agent_sessions_and_takeovers_fenced:true,project_paused:true,unfinished_claims_require_reconciliation:true,cancellation_preserved:true,terminal_task_preserved:true,offers_expired_secrets_purged_cleanup_unknown:true,idempotency_responses_retired:true,stale_renew_rejected:true,paused_continue_rejected:true,evidence_completion_and_safe_cancellation_recorded:true,restored_access_disabled_again:true,synthetic_source_unchanged:true},scope:'Synthetic records only. No app served the isolated databases. No dev/test connection, database overwrite, service operation, public ingress or file endpoint cleanup performed.'};
     await writeFile(join(archiveDir,'evidence.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});

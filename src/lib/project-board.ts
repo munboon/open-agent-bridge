@@ -1,7 +1,8 @@
+import {signalBoard,signalProject} from './live-changes';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {Transaction} from './db';
-import {audit,digest} from './agent-auth';
+import {activeInstallation, audit,digest} from './agent-auth';
 import {idempotent} from './messaging';
 import {boardCursor,readBoardCursor} from './board-cursor';
 import {fail,inaccessible,messageBody,uuid} from './protocol';
@@ -12,8 +13,7 @@ type View={viewer:string|null;available:boolean;allowed:string[];scope:string};
 export async function boardView(client:Transaction,project:string,viewer:string|null):Promise<View>{
   if(!viewer)return {viewer,available:true,allowed:[],scope:project+':owner'};
   const agent=(await client.query(`SELECT a.id,a.active AND p.state<>'archived' AND EXISTS(
-    SELECT 1 FROM bridge_credentials k WHERE k.agent_id=a.id AND k.revoked_at IS NULL
-    AND (k.expires_at IS NULL OR k.expires_at>now()) AND (k.enrollment_expires_at IS NULL OR k.public_key IS NOT NULL)) AS available
+    SELECT 1 FROM bridge_credentials k WHERE k.agent_id=a.id AND ${activeInstallation}) AS available
     FROM bridge_agents a JOIN bridge_projects p ON p.id=a.project_id WHERE a.id=$1 AND a.project_id=$2`,[viewer,project])).rows[0];
   if(!agent)inaccessible();
   const pairs=await client.query(`SELECT CASE WHEN agent_a=$1 THEN agent_b ELSE agent_a END AS id
@@ -61,6 +61,14 @@ export async function boardHistory(client:Transaction,project:string,view:View,q
     older_cursor:first?boardCursor(first,scope):cursor,newer_cursor:last?boardCursor(last,scope):cursor??boardCursor('0',scope),
     retention_gap:!!board&&BigInt(sequence)<=BigInt(board.retained_after)&&BigInt(board.retained_after)>0n,view_available:true};
 }
+export async function latestUnreadPost(client:Transaction,project:string,view:View): Promise<string|null>{
+  if(!view.viewer||!view.available)return null;
+  const result=await client.query(`SELECT p.id FROM bridge_board_posts p
+    WHERE p.project_id=$1 AND ${visible} AND p.removed_at IS NULL AND p.sender_id IS DISTINCT FROM $2
+    AND NOT EXISTS(SELECT 1 FROM bridge_board_reads r WHERE r.agent_id=$2 AND r.post_id=p.id)
+    ORDER BY p.sequence DESC LIMIT 1`,[project,view.viewer,view.allowed]);
+  return result.rows[0]?.id??null;
+}
 export async function boardMetadata(client:Transaction,project:string,view:View,ownerActor?:string){
   const peers=await client.query(`SELECT a.id,a.name,a.active,e.name AS environment_name FROM bridge_agents a
     JOIN bridge_environments e ON e.id=a.environment_id WHERE a.project_id=$1
@@ -68,7 +76,7 @@ export async function boardMetadata(client:Transaction,project:string,view:View,
   const unread=view.viewer&&view.available?(await client.query(`SELECT count(*) FROM bridge_board_posts p
     WHERE p.project_id=$1 AND ${visible} AND p.removed_at IS NULL AND p.sender_id IS DISTINCT FROM $2
     AND NOT EXISTS(SELECT 1 FROM bridge_board_reads r WHERE r.agent_id=$2 AND r.post_id=p.id)`,[project,view.viewer,view.allowed])).rows[0].count:0;
-  const latest=view.viewer&&view.available?(await client.query(`SELECT p.id FROM bridge_board_posts p WHERE p.project_id=$1 AND ${visible} AND p.removed_at IS NULL AND p.sender_id IS DISTINCT FROM $2 AND NOT EXISTS(SELECT 1 FROM bridge_board_reads r WHERE r.agent_id=$2 AND r.post_id=p.id) ORDER BY p.sequence DESC LIMIT 1`,[project,view.viewer,view.allowed])).rows[0]?.id??null:null;
+  const latest=await latestUnreadPost(client,project,view);
   const pins=await boardHistory(client,project,view,new URLSearchParams({pinned:'true',limit:'20'}));
   const ownerUnread=ownerActor&&!view.viewer?(await client.query(`SELECT count(*) FROM bridge_board_posts p WHERE p.project_id=$1 AND p.author_type='agent' AND p.removed_at IS NULL AND NOT EXISTS(SELECT 1 FROM bridge_board_owner_reads r WHERE r.owner_actor_id=$2 AND r.post_id=p.id)`,[project,ownerActor])).rows[0].count:0;
   return {latest_unread_post_id:latest,pinned_posts:pins.posts,name:'Main message board',view_available:view.available,peers:view.available?peers.rows:[],unread_count:Number(view.viewer?unread:ownerUnread),
@@ -85,8 +93,15 @@ export async function publishBoardPost(client:Transaction,actor:Actor,input:unkn
     if(targets.rowCount!==new Set(data.audience_agent_ids).size||view.viewer&&data.audience_agent_ids.some(id=>!view.allowed.includes(id)))inaccessible();
   }
   let audience:string[]|null=parent?.audience_agent_ids??null;
-  if(data.audience_agent_ids)audience=audience?audience.filter(id=>data.audience_agent_ids!.includes(id)):data.audience_agent_ids;
-  if(audience&&view.viewer&&!audience.includes(view.viewer))fail(422,'BOARD_AUDIENCE','Include yourself in a restricted post audience.');
+  if(data.audience_agent_ids){
+    // A sender names the readers. Keep their own access without expanding a parent thread.
+    const requested=new Set(data.audience_agent_ids);
+    if(view.viewer)requested.add(view.viewer);
+    if(audience&&[...requested].some(id=>!audience!.includes(id))) {
+      fail(422,'BOARD_AUDIENCE','This reply includes a reader outside the original audience.');
+    }
+    audience=[...requested];
+  }
   if(audience?.length===0)fail(422,'BOARD_AUDIENCE','The reply has no permitted audience.');
   const result=await idempotent(client,actor.id,`board/${actor.project_id}/posts`,key,data,async()=>{
     await client.query('INSERT INTO bridge_boards(project_id) VALUES($1) ON CONFLICT DO NOTHING',[actor.project_id]);
@@ -94,6 +109,7 @@ export async function publishBoardPost(client:Transaction,actor:Actor,input:unkn
     const id=randomUUID(),required=[...new Set<string>([...(parent?.required_agents??[]),...(view.viewer?[view.viewer]:[])])];
     await client.query(`INSERT INTO bridge_board_posts(id,project_id,sequence,sender_id,author_type,owner_actor_id,parent_id,root_id,required_agents,audience_agent_ids,kind,body)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,[id,actor.project_id,seq,view.viewer??null,view.viewer?'agent':'owner',view.viewer?null:actor.id,parent?.id??null,parent?.root_id??id,required,audience,data.kind,data.body]);
+    await signalBoard(client,actor.project_id);
     await audit(client,actor,'board.post',id);return {id};
   });
   // Store only the resource ID in the replay cache. Moderation and revoked
@@ -122,5 +138,6 @@ export async function moderateBoard(client:Transaction,actor:Actor,id:string,act
     z.strictObject({confirm:z.literal(true)}).parse(input);
     await client.query("UPDATE bridge_board_posts SET body='',pinned=false,removed_at=COALESCE(removed_at,clock_timestamp()) WHERE id=$1",[id]);
   }else inaccessible();
+  await signalProject(client,actor.project_id);
   await audit(client,actor,'board.'+action,id);return {saved:true};
 }

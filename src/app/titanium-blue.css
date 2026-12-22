@@ -96,7 +96,7 @@ input::placeholder,textarea::placeholder { color:var(--color-on-surface-variant)
 .titanium-quick-chat .chat-workspace { display:flex; flex:1; min-height:0; border:0; border-radius:0; }
 .titanium-quick-chat .chat-pane { display:flex; flex:1; min-height:0; min-width:0; overflow:hidden; }
 .titanium-quick-chat .chat-scroll-area { flex:1; min-height:0; }
-.titanium-quick-chat .chat-history { height:100%; max-height:none; min-height:0; padding:22px 30px 16px 22px; }
+.titanium-quick-chat .chat-history { height:100%; max-height:none; min-height:0; padding:22px 22px 16px; }
 .titanium-quick-chat .chat-composer { flex:none; padding:12px 18px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 10px; align-items:end; }
 .titanium-quick-chat .chat-composer label { grid-column:1/-1; margin:0; }
 .titanium-quick-chat .chat-composer>div:last-child { margin:0; justify-content:flex-end; }
@@ -134,7 +134,6 @@ input::placeholder,textarea::placeholder { color:var(--color-on-surface-variant)
 .chat-bubble,.chat-bubble.chat-tone-development,.chat-bubble.chat-tone-developer,.chat-bubble.chat-tone-deployment { background:var(--color-surface-container); color:var(--color-on-surface); border-radius:12px; font-size:.9rem; line-height:1.65; }
 .chat-bubble.chat-tone-owner { background:var(--color-primary-container); color:var(--color-on-surface); }
 .chat-composer { background:var(--color-surface-container-lowest); border-color:var(--color-outline-variant); }
-.chat-ticks.is-acknowledged { background:#dfedff; color:#0054cf; }.chat-ticks.is-acknowledged .titanium-icon>span { filter:invert(24%) sepia(85%) saturate(2200%) hue-rotate(201deg); }
 .chat-back .titanium-icon { display:inline-flex!important; }.chat-back .titanium-icon>span { display:block!important; }
 .pair-map-scroll { background:var(--color-surface-container-low); border-radius:12px; }
 /* Login follows the reference's brand / form / sculpture composition. */
@@ -155,7 +154,7 @@ input::placeholder,textarea::placeholder { color:var(--color-on-surface-variant)
 .titanium-login-art { min-width:0; }.titanium-login-art .bridge-scene { border-radius:12px; }.titanium-login-art p { font-size:.75rem; line-height:1.7; color:var(--color-on-surface-variant); padding-left:20px; margin-top:20px; }
 .auth-footer { border:0; font-size:.72rem; padding:24px 4%; }
 :root[data-theme=dark] { --color-primary:#86b7ff; --color-on-primary:#0b2140; --color-primary-container:#203c64; --color-on-primary-container:#d7e7ff; --color-surface:#152030; --color-on-surface:#edf3ff; --color-on-surface-variant:#afbed6; --color-surface-container-lowest:#1e2b3e; --color-surface-container-low:#19263a; --color-surface-container:#2c3b51; --color-surface-container-high:#34465f; --color-outline:#7c91af; --color-outline-variant:#3a4b65; --bridge-navy:#19263a; --bridge-on-navy:#edf3ff; --bridge-on-navy-muted:#afbed6; }
-:root[data-theme=dark] .titanium-icon>span { filter:brightness(0) invert(1); }:root[data-theme=dark] .chat-ticks.is-acknowledged { background:#203e6a; color:#8cc5ff; }
+:root[data-theme=dark] .titanium-icon>span { filter:brightness(0) invert(1); }
 @media(min-width:1600px) { .workspace { grid-template-columns:230px minmax(0,1fr); }.workspace .sidebar { width:230px; }.titanium-conversation-grid { grid-template-columns:minmax(0,1fr) 290px; } }
 @media(max-width:1099px) { .titanium-conversation-grid { grid-template-columns:1fr; }.titanium-quick-chat { display:flex; height:calc(100dvh - 291px); min-height:300px; }.titanium-agent-rows { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:28px; }.titanium-directory { padding:24px; }.titanium-agent-about { max-width:65ch; }.topbar-actions .contact-label { display:none; }.auth-layout { grid-template-columns:minmax(220px,1fr) minmax(320px,1fr); max-width:900px; gap:40px; }.titanium-login-art { grid-column:1; grid-row:1; align-self:end; margin-bottom:10px; }.auth-story { grid-column:1; grid-row:1; align-self:start; margin-top:35px; }.auth-form-panel { grid-column:2; grid-row:1; }.titanium-login-art .bridge-scene { max-height:220px; }.titanium-login-art p { display:none; }.auth-layout { min-height:540px; } }
 @media(max-width:839px) {
@@ -178,7 +177,6 @@ input::placeholder,textarea::placeholder { color:var(--color-on-surface-variant)
 .home-search>.titanium-icon,.agent-search>.titanium-icon,.agent-filter>.titanium-icon,.chat-search>.titanium-icon { position:absolute; top:50%; transform:translateY(-50%); }
 .chat-back>.titanium-icon { position:relative; width:24px; height:24px; overflow:visible; clip-path:none; flex-basis:24px; }
 .pair-map-avatar .titanium-icon>span { filter:brightness(0) invert(1); }
-:root[data-theme=dark] .chat-ticks.is-acknowledged .titanium-icon>span { filter:brightness(0) saturate(100%) invert(74%) sepia(27%) saturate(1030%) hue-rotate(181deg); }
 
 /* Keep the selected conversation available in the responsive workspace. */
 .titanium-quick-chat .chat-back { display:none!important; }
@@ -190,7 +188,7 @@ input::placeholder,textarea::placeholder { color:var(--color-on-surface-variant)
  .titanium-quick-chat { height:calc(100dvh - 222px); min-height:290px; }
  .titanium-quick-chat .chat-header { padding:8px 12px; }
  .titanium-quick-chat .chat-header p { display:none; }
- .titanium-quick-chat .chat-history { padding:14px 24px 14px 12px; }
+ .titanium-quick-chat .chat-history { padding:14px 12px; }
  .titanium-quick-chat .chat-composer { display:block; padding:8px 12px; }
  .titanium-quick-chat .chat-composer textarea { height:48px; }
  .titanium-quick-chat .chat-composer>div:last-child { margin-top:6px; }

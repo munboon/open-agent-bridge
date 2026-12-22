@@ -1,12 +1,17 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createRoleKit } from '../src/lib/role-kits';
+import { signedHeaders } from '../scripts/bridge-client.mjs';
 import { handleAgentRequest } from '../src/lib/agent-api';
-import { issueAgentKit } from '../src/lib/agent-kit';
-import { ownerTransaction } from '../src/lib/admin-service';
-import { adminOperation } from '../src/lib/admin-service';
-import { newCredential } from '../src/lib/agent-auth';
+import { issueEnrollment } from '../src/lib/agent-enrollment';
+import { adminOperation, ownerTransaction } from '../src/lib/admin-service';
+import { fixtureRequest, seedCredential } from './support/seed-credential';
+
+function installation(token:string) {
+  const keys=generateKeyPairSync('ed25519');
+  return {token,privateKey:keys.privateKey,publicKey:keys.publicKey.export({format:'pem',type:'spki'}),
+    device:{os:'linux',machine:randomBytes(32).toString('hex'),installation:randomUUID()}};
+}
 
 const enabled=Boolean(process.env.TEST_DATABASE_URL);
 describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> {
@@ -18,20 +23,33 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
   let conversation:string;
   const oldEnvelope=process.env.BRIDGE_ENVELOPE_KEY;
   async function api(token:string,session:string|undefined,path:string,body?:unknown,key=randomUUID()) {
-    const request=new Request(`http://127.0.0.1/api/v1/${path}`,{method:body===undefined?'GET':'POST',
-      headers:{authorization:`Bearer ${token}`,...(session?{'X-Bridge-Session':session}:{}),'Content-Type':'application/json','Idempotency-Key':key},
-      body:body===undefined?undefined:JSON.stringify(body)});
+    const response=await fixtureRequest(database,token,session,path,body,key);
+    return {status:response.status,data:await response.json()};
+  }
+  async function enrolledApi(identity:ReturnType<typeof installation>,session:string|undefined,path:string,body?:unknown) {
+    const method=body===undefined?'GET':'POST',target='/api/v1/'+path,raw=body===undefined?'':JSON.stringify(body);
+    const request=new Request('http://127.0.0.1'+target,{method,
+      headers:signedHeaders({...identity,session},method,target,raw,randomUUID()),body:body===undefined?undefined:raw});
     const response=await handleAgentRequest(request,database);
     return {status:response.status,data:await response.json()};
   }
+  async function connectEnrollment(identity:ReturnType<typeof installation>) {
+    const challenge=await enrolledApi(identity,undefined,'sessions/challenge',{});
+    expect(challenge.status).toBe(200);
+    const connection=await enrolledApi(identity,undefined,'sessions',{challenge:challenge.data.challenge});
+    expect(connection.status).toBe(200);
+    return connection.data.session_id as string;
+  }
   async function admin(path:string[],body:unknown,identity=owner) {
-    // Bare legacy fixtures isolate protocol tests from automatic environment provisioning.
-    if(path.length===3&&path[2]==='environments')return (await database.query('INSERT INTO bridge_environments(id,project_id,name) VALUES($1,$2,$3) RETURNING *',[randomUUID(),path[1],(body as {name:string}).name])).rows[0];
+    if(path.length===3&&path[2]==='environments') {
+      return await adminOperation(database,identity,'POST',path,{...body as {name:string},create_agent:false}) as {id:string};
+    }
     return adminOperation(database,identity,'POST',path,body);
   }
   beforeAll(async()=> {
-    const url=new URL(process.env.TEST_DATABASE_URL!);
-    if(url.hostname!=='127.0.0.1'||url.port!=='55442'||url.pathname!=='/oab_test'||url.username!=='oab_test') throw new Error('Only the isolated test database is permitted.');
+    const url=URL.parse(process.env.TEST_DATABASE_URL!);
+    if(!url||!['postgresql:','postgres:'].includes(url.protocol)||url.hostname!=='127.0.0.1'||url.port!=='55442'
+      ||url.pathname!=='/oab_test'||url.username!=='oab_test'||url.search||url.hash) throw new Error('Only the isolated test database is permitted.');
     database=new Pool({connectionString:url.toString(),max:8});
     process.env.BRIDGE_ENVELOPE_KEY=randomBytes(32).toString('base64');
     for(const who of [owner,outsider]) {
@@ -43,12 +61,12 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     dev=(await admin(['projects',project,'agents'],{name:'Developer',role:'development',environment_id:environment}) as {id:string}).id;
     deploy=(await admin(['projects',project,'agents'],{name:'Deployment',role:'deployment',environment_id:(await admin(['projects',project,'environments'],{name:'Agent host '+randomUUID()}) as {id:string}).id}) as {id:string}).id;
     await admin(['projects',project,'pairings'],{agent_a:dev,agent_b:deploy});
-    devToken=(await admin(['projects',project,'agents',dev,'credentials'],{}) as {token:string}).token;
-    deployToken=(await admin(['projects',project,'agents',deploy,'credentials'],{}) as {token:string}).token;
+    devToken=(await seedCredential(database,dev)).token;
+    deployToken=(await seedCredential(database,deploy)).token;
     const foreignProject=(await admin(['projects'],{name:'Other owner',client_label:'Test only'},outsider) as {id:string}).id;
     const foreignEnv=(await admin(['projects',foreignProject,'environments'],{name:'Other'},outsider) as {id:string}).id;
     foreign=(await admin(['projects',foreignProject,'agents'],{name:'Foreign',role:'deployment',environment_id:foreignEnv},outsider) as {id:string}).id;
-    foreignToken=(await admin(['projects',foreignProject,'agents',foreign,'credentials'],{},outsider) as {token:string}).token;
+    foreignToken=(await seedCredential(database,foreign)).token;
     devSession=(await api(devToken,undefined,'sessions',{})).data.session_id;
     deploySession=(await api(deployToken,undefined,'sessions',{})).data.session_id;
     foreignSession=(await api(foreignToken,undefined,'sessions',{})).data.session_id;
@@ -65,29 +83,18 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     expect(stored.host_metrics_at).toBeInstanceOf(Date);
     expect((await database.query('SELECT host_metrics FROM bridge_agents WHERE id=$1',[foreign])).rows[0].host_metrics).toBeNull();
     await expect(admin(['projects',project,'agents',foreign,'revoke-access'],{confirm:true})).rejects.toThrow();
-    const env=await admin(['projects',project,'environments'],{name:'External agent'});
+    const env=await admin(['projects',project,'environments'],{name:'External agent'}) as {id:string};
     const external=await admin(['projects',project,'agents'],{environment_id:env.id,name:'External reviewer',role:'development'}) as {id:string};
-    const kit=await ownerTransaction(database,owner,client=>issueAgentKit(client,owner,project,external.id,{format:'third-party'}));
-    expect(kit.filename).toMatch(/\.md$/);
-    expect(kit.contentType).toContain('text/markdown');
-    const prompt=kit.archive.toString('utf8');
-    expect(prompt).toContain('You must respond to every new owner message');
-    expect(prompt).toContain('Immediately acknowledge receipt in a visible reply');
-    expect(prompt).toContain('before starting task work');
-    expect(prompt).toContain('POST /messages using the received conversation_id, your own recipient_agent_id');
-    const config=JSON.parse(prompt.split('```json\n')[1].split('```')[0]);
-    expect(config.name).toBe('External reviewer');
-    expect((await api(config.access_token,undefined,'bootstrap')).status).toBe(200);
-    const registered=await api(config.access_token,undefined,'sessions',{});
-    expect(registered.status).toBe(200);
-    expect((await api(config.access_token,registered.data.session_id,'peers')).status).toBe(200);
+    const {token}=await seedCredential(database,external.id);
+    const connected=await api(token,undefined,'sessions',{});
+    expect(connected.status).toBe(200);
+    expect((await api(token,connected.data.session_id,'peers')).status).toBe(200);
     await admin(['projects',project,'agents',external.id,'revoke-access'],{confirm:true});
-    expect((await api(config.access_token,registered.data.session_id,'peers')).status).toBe(401);
-
+    expect((await api(token,connected.data.session_id,'peers')).status).toBe(401);
   });
   it('delivers direct owner messages before pairing, supports replies and isolates the channel',async()=> {
     const solo=(await admin(['projects',project,'agents'],{name:'Unpaired monitored agent',role:'deployment',environment_id:(await admin(['projects',project,'environments'],{name:'Agent host '+randomUUID()}) as {id:string}).id}) as {id:string}).id;
-    const token=(await admin(['projects',project,'agents',solo,'credentials'],{}) as {token:string}).token;
+    const token=(await seedCredential(database,solo)).token;
     const payload={recipient_agent_id:solo,body:'Synthetic owner request'}; const key=randomUUID();
     const sent=await adminOperation(database,owner,'POST',['projects',project,'messages'],payload,{key}) as any;
     const replay=await adminOperation(database,owner,'POST',['projects',project,'messages'],payload,{key}) as any;
@@ -141,7 +148,7 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     for(const role of ['development','deployment']) {
       const env=(await admin(['projects',p,'environments'],{name:role+' host'}) as {id:string}).id;
       const id=(await admin(['projects',p,'agents'],{name:role,role,environment_id:env}) as {id:string}).id;
-      identities.push(id);tokens.push((await admin(['projects',p,'agents',id,'credentials'],{}) as {token:string}).token);
+      identities.push(id);tokens.push((await seedCredential(database,id)).token);
     }
     const ds=(await api(tokens[0],undefined,'sessions',{})).data.session_id;
     expect((await api(tokens[0],ds,'peers')).data.peers).toEqual([expect.objectContaining({id:identities[1],connected:false})]);
@@ -153,6 +160,7 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     const task=await api(tokens[0],ds,'tasks',{conversation_id:c,recipient_agent_id:identities[1],title:'Restart recovery',instructions:'Synthetic only'});
     expect(task.status).toBe(200);
     expect((await api(tokens[1],old,`tasks/${task.data.task.id}/claim`,{})).status).toBe(200);
+    expect((await api(tokens[1],old,'sessions/current/close',{})).status).toBe(200);
     const current=(await api(tokens[1],undefined,'sessions',{})).data.session_id;
     expect((await api(tokens[1],old,'inbox')).status).toBe(409);
     expect((await api(tokens[1],old,'sessions/current/close',{})).status).toBe(409);
@@ -167,6 +175,7 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     await admin(['projects',p,'pairings'],{agent_a:identities[0],agent_b:identities[1],enabled:false});
     expect((await api(tokens[0],ds,'peers')).data.peers).toEqual([]);
     expect((await api(tokens[0],ds,'messages',{conversation_id:c,recipient_agent_id:identities[1],type:'note',body:'Blocked message'})).status).toBe(404);
+    expect((await api(tokens[1],current,'sessions/current/close',{})).status).toBe(200);
     const restarted=(await api(tokens[1],undefined,'sessions',{})).data.session_id;
     expect((await api(tokens[1],restarted,'peers')).data.peers).toEqual([]);
     expect((await api(tokens[0],ds,'peers')).data.peers).toEqual([]);
@@ -179,7 +188,7 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
   });
   it('applies bulk pairing changes atomically within the selected agent or project scope',async()=>{
     const projectId=(await admin(['projects'],{name:'Bulk links',client_label:'Synthetic'}) as {id:string}).id;
-    const environment=(await admin(['projects',projectId,'environments'],{name:'Shared host'})).id;
+    const environment=(await admin(['projects',projectId,'environments'],{name:'Shared host'}) as {id:string}).id;
     const ids:string[]=[];
     for(const name of ['One','Two','Three'])ids.push((await admin(['projects',projectId,'agents'],{name,role:'development',environment_id:environment}) as {id:string}).id);
     const bulk=(enabled:boolean,agent_id?:string,expected_agent_ids=ids)=>admin(['projects',projectId,'pairings','bulk'],{enabled,agent_id,expected_agent_ids}) as Promise<{pairings:{agent_a:string;agent_b:string}[];links_in_scope:number}>;
@@ -191,11 +200,10 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     const selected=await bulk(false,ids[0]);
     expect(selected.links_in_scope).toBe(2);expect(selected.pairings).toHaveLength(1);
     expect(selected.pairings.every(pair=>pair.agent_a!==ids[0]&&pair.agent_b!==ids[0])).toBe(true);
-    const token=(await admin(['projects',projectId,'agents',ids[0],'credentials'],{}) as {token:string}).token;
-    let session=(await api(token,undefined,'sessions',{})).data.session_id;
+    const token=(await seedCredential(database,ids[0])).token;
+    const session=(await api(token,undefined,'sessions',{})).data.session_id;
     expect((await api(token,session,'peers')).data.peers).toHaveLength(0);
     expect((await bulk(false)).pairings).toHaveLength(0);
-    session=(await api(token,undefined,'sessions',{})).data.session_id;
     expect((await api(token,session,'peers')).data.peers).toHaveLength(0);
     expect((await bulk(true,ids[0])).pairings).toHaveLength(2);
     expect((await api(token,session,'peers')).data.peers).toHaveLength(2);
@@ -206,8 +214,8 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     const project=(await admin(['projects'],{name:'Late peers',client_label:'Synthetic'}) as {id:string}).id;
     const waiting=(await admin(['projects',project,'agents'],{name:'Waiting deployment',role:'deployment',environment_id:(await admin(['projects',project,'environments'],{name:'Agent host '+randomUUID()}) as {id:string}).id}) as {id:string}).id;
     const late=(await admin(['projects',project,'agents'],{name:'Late developer',role:'development',environment_id:(await admin(['projects',project,'environments'],{name:'Agent host '+randomUUID()}) as {id:string}).id}) as {id:string}).id;
-    const waitingKey=(await admin(['projects',project,'agents',waiting,'credentials'],{}) as {token:string}).token;
-    const lateKey=(await admin(['projects',project,'agents',late,'credentials'],{}) as {token:string}).token;
+    const waitingKey=(await seedCredential(database,waiting)).token;
+    const lateKey=(await seedCredential(database,late)).token;
     const bootstrap=await api(waitingKey,undefined,'bootstrap');
     expect(bootstrap.data.limits).toMatchObject({idle_seconds:null,empty_polls:null,wait_seconds:20});
     expect(bootstrap.data.session_policy).toMatchObject({idle_timeout:false,rediscover_after_empty_poll:true});
@@ -235,26 +243,15 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     const reply=await api(waitingKey,session,'messages',{conversation_id:channel,recipient_agent_id:late,type:'note',body:'Still available in the original session'});
     expect(reply.status).toBe(200);
     expect((await api(lateKey,lateSession,'inbox')).data.messages.map((m:{id:string})=>m.id)).toContain(reply.data.id);
-    const client=await database.connect();
-    try {
-      for(const id of [waiting,late]) {
-        const kit=await createRoleKit(client,owner,project,id);
-        expect(kit).toContain('Kit version 1.2.3');
-        expect(kit).toContain('at most one GET');
-        expect(kit).toContain('handle queued operator chat');
-        expect(kit).toContain('Owner chat needs no developer or pairing');
-        expect(kit).toContain('You must respond to every new owner message');
-        expect(kit).toContain('Immediately acknowledge receipt in a visible reply');
-        expect(kit).toContain('before starting task work');
-        expect(kit).toContain('There is no idle deadline or empty-poll limit.');
-        expect(kit).toContain('Repeat discovery after each empty inbox wait');
-        expect(kit).not.toMatch(/Stop after 10 minutes|30 successful empty polls|wait within the idle budget/);
-        // Role templates now include the owner-requested release and recovery checklist.
-        expect(kit.length).toBeLessThan(8000);
-        expect(kit).toContain('Successful empty polls are silent.');
-        for(const topic of ['messaging','tasks','transfers'])expect(kit).toContain(`/api/v1/guides/${topic}`);
-      }
-    } finally {client.release();}
+    for(const [token,sessionId,duties] of [[waitingKey,session,'Deployment duties'],[lateKey,lateSession,'Developer duties']]) {
+      const assignment=await api(token,sessionId,'guides/connection');
+      expect(assignment.status).toBe(200);
+      expect(assignment.data).toMatchObject({topic:'connection'});
+      expect(assignment.data.instructions).toContain('# Your current assignment');
+      expect(assignment.data.instructions).toContain(`## ${duties}`);
+      expect(assignment.data.instructions).toContain('Continue bounded waits and discovery after empty responses, without an idle cutoff.');
+      expect(String(assignment.data.instructions).includes(token)).toBe(false);
+    }
     for(const topic of ['messaging','tasks','transfers']) {
       expect((await api('invalid',undefined,`guides/${topic}`)).status).toBe(401);
       expect((await api(waitingKey,undefined,`guides/${topic}`)).status).toBe(409);
@@ -266,7 +263,7 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
         expect(guide.data.instructions).toContain('do not duplicate replies');
       }
       expect(guide.data.instructions.length).toBeGreaterThan(1000);
-      expect(guide.data.instructions).not.toContain(waitingKey);
+      expect(String(guide.data.instructions).includes(waitingKey)).toBe(false);
     }
     expect((await api(waitingKey,session,'guides/unknown')).status).toBe(404);
     expect((await api(waitingKey,session,'sessions/current/close',{})).status).toBe(200);
@@ -317,8 +314,8 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     const a=(await admin(['projects',doomed,'agents'],{name:'Dev',role:'development',environment_id:env}) as {id:string}).id;
     const b=(await admin(['projects',doomed,'agents'],{name:'Deploy',role:'deployment',environment_id:(await admin(['projects',doomed,'environments'],{name:'Deployment host'}) as {id:string}).id}) as {id:string}).id;
     await admin(['projects',doomed,'pairings'],{agent_a:a,agent_b:b});
-    const tokenA=(await admin(['projects',doomed,'agents',a,'credentials'],{}) as {token:string}).token;
-    const tokenB=(await admin(['projects',doomed,'agents',b,'credentials'],{}) as {token:string}).token;
+    const tokenA=(await seedCredential(database,a)).token;
+    const tokenB=(await seedCredential(database,b)).token;
     const sessionA=(await api(tokenA,undefined,'sessions',{})).data.session_id;
     const sessionB=(await api(tokenB,undefined,'sessions',{})).data.session_id;
     const channel=(await api(tokenA,sessionA,'conversations',{recipient_agent_id:b})).data.id;
@@ -408,18 +405,22 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     expect((await api(deployToken,deploySession,`tasks/${id}/events`,{type:'completed',evidence:'Synthetic complete',claim_generation:claim.data.task.claim_generation})).status).toBe(200);
     await admin(['projects',project,'state'],{state:'active'});
   });
-  it('M06 replaces the old session automatically and rejects its mutations',async()=> {
+  it('M06 resumes only the current signed session and fences it after explicit close and restart',async()=> {
     const oldSession=deploySession;
+    const resumed=await api(deployToken,oldSession,'sessions',{});
+    expect(resumed.status).toBe(200);
+    expect(resumed.data.session_id===oldSession).toBe(true);
+    expect((await api(deployToken,undefined,'sessions',{})).status).toBe(409);
+    expect((await api(deployToken,oldSession,'peers')).status).toBe(200);
+    expect((await api(deployToken,oldSession,'sessions/current/close',{})).status).toBe(200);
     const replacement=await api(deployToken,undefined,'sessions',{});
     expect(replacement.status).toBe(200);deploySession=replacement.data.session_id;
-    expect(deploySession).not.toBe(oldSession);
+    expect(deploySession===oldSession).toBe(false);
+    expect(replacement.data.generation).toBe(resumed.data.generation+1);
     expect((await api(deployToken,oldSession,'sessions/current/close',{})).status).toBe(409);
     expect((await api(deployToken,oldSession,'acknowledgements',{message_ids:[randomUUID()]})).status).toBe(409);
     expect((await api(deployToken,oldSession,'sessions',{})).status).toBe(409);
-    const grant=await admin(['projects',project,'agents',deploy,'takeover'],{confirm:true}) as {takeover_token:string};
-    expect((await api(deployToken,deploySession,'acknowledgements',{message_ids:[randomUUID()]})).status).toBe(409);
-    deploySession=(await api(deployToken,undefined,'sessions',{takeover_token:grant.takeover_token})).data.session_id;
-    expect(typeof deploySession).toBe('string');
+    expect((await api(deployToken,deploySession,'peers')).status).toBe(200);
   });
   it('F01/F07 stores encrypted offers, restricts retrieval and purges after receiving verification',async()=> {
     const sha=createHash('sha256').update('synthetic').digest('hex');
@@ -548,35 +549,74 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     expect(valid.status).toBe(200);
     expect((await api(devToken,devSession,`transfers/${valid.data.transfer.id}/offers`,{origin:'https://attempt.example.test',expires_at:new Date(Date.now()+60000).toISOString(),token:'a'.repeat(129)})).status).toBe(422);
   });
-  it('issues private kits for both roles, enforces ownership and revokes replacement access',async()=> {
-    function files(zip:Buffer) { const out:Record<string,string>={};let n=0;while(zip.readUInt32LE(n)===0x04034b50){const size=zip.readUInt32LE(n+18),length=zip.readUInt16LE(n+26),extra=zip.readUInt16LE(n+28);const name=zip.subarray(n+30,n+30+length).toString();const start=n+30+length+extra;out[name]=zip.subarray(start,start+size).toString();n=start+size;}return out; }
-    for(const role of ['development','deployment']) {
-      const identity=(await admin(['projects',project,'agents'],{role,environment_id:(await admin(['projects',project,'environments'],{name:'Agent host '+randomUUID()}) as {id:string}).id}) as any).id;
-      await expect(ownerTransaction(database,outsider,c=>issueAgentKit(c,outsider,project,identity,{}))).rejects.toThrow();
-      const kit=await ownerTransaction(database,owner,c=>issueAgentKit(c,owner,project,identity,{}));
-      const contents=files(kit.archive), config=JSON.parse(contents['bridge.config.json']);
-      expect(config.agentId).toBe(identity);expect(config.role).toBe(role);
-      expect(config.yolo).toBe(true);
-      const expectedName=role==='development'?'Developer':'Deployment Agent';
-      expect((await api(config.access,undefined,'bootstrap')).data.identity.name).toBe(expectedName);
-      expect(contents['workspace/AGENTS.md']).toContain(expectedName);
-      expect(contents['workspace/AGENTS.md']).toContain('You must respond to every new owner message');
-      expect(contents['workspace/AGENTS.md']).toContain('Immediately acknowledge receipt in a visible reply');
-      expect(contents['workspace/AGENTS.md']).toContain('before starting task work');
-      expect(contents['workspace/AGENTS.md']).toContain('Confirm the send succeeded before working');
-      expect(contents['scripts/quiet-session.mjs']).toContain('Response required: immediately acknowledge receipt in a visible reply');
-      expect(contents['Start-Agent.ps1']).toContain("$WindowMode='Normal'");
-      expect(contents['workspace/AGENTS.md']).not.toContain(config.access);
-      expect(contents['Start-Agent.ps1']).not.toContain(config.access);
-      expect(contents['scripts/quiet-session.mjs']).toContain('dynamicTools');
-      expect((await api(config.access,undefined,'bootstrap')).status).toBe(200);
-      const replacement=await ownerTransaction(database,owner,c=>issueAgentKit(c,owner,project,identity,{rotate:true}));
-      expect((await api(config.access,undefined,'bootstrap')).status).toBe(401);
-      const replacementConfig=JSON.parse(files(replacement.archive)['bridge.config.json']);
-      expect((await api(replacementConfig.access,undefined,'bootstrap')).status).toBe(200);
-      const audit=(await database.query('SELECT * FROM bridge_audit WHERE resource_id=$1',[identity])).rows;
-      expect(JSON.stringify(audit)).not.toContain(config.access);
+  it.each(['development','deployment'] as const)('issues one private setup prompt for %s and fences a claimed replacement',async role=> {
+    const name=`Synthetic ${role} prompt`;
+    const instructions=`Read the private ${role} handoff from the synthetic owner.`;
+    const environment=(await admin(['projects',project,'environments'],{name}) as {id:string}).id;
+    const {id}=await admin(['projects',project,'agents'],{name,role,environment_id:environment,work_instructions:instructions}) as {id:string};
+    const issue=(identity=owner,replace=false)=>ownerTransaction(database,identity,c=>issueEnrollment(c,identity,project,id,{replace}));
+    const viewStatus=(enrollmentId:string,identity=owner)=>adminOperation(database,identity,'GET',
+      ['projects',project,'agents',id,'enrollments',enrollmentId],null);
+    function setupIdentity(prompt:string) {
+      const code=/^Enrollment code: (\S+)$/m.exec(prompt)?.[1];
+      if(!code)throw new Error('The setup prompt is missing its single-use enrollment code.');
+      return installation(code);
     }
+    const claim=(identity:ReturnType<typeof installation>)=>enrolledApi(identity,undefined,'enrollments/claim',{public_key:identity.publicKey});
+
+    await expect(issue(outsider)).rejects.toMatchObject({status:404});
+    const setup=await issue();
+    for(const line of [`Agent ID: ${id}`,`Agent name: ${JSON.stringify(name)}`,'SHA-256','--enrollment-file',
+      'MCP URL: '+setup.mcp_url,'bridge-mcp.mjs central <config>', 'signer calls register_agent',
+      'Call connect to check the identity','You must respond to every new owner message',
+      'Immediately acknowledge receipt in a visible reply before starting task work']) {
+      expect(setup.prompt.includes(line),`Setup prompt must include ${line}.`).toBe(true);
+    }
+    expect(setup.prompt.includes(instructions)).toBe(false);
+    const original=setupIdentity(setup.prompt);
+    await expect(viewStatus(setup.enrollment_id,outsider)).rejects.toMatchObject({status:404});
+    expect(await viewStatus(setup.enrollment_id)).toMatchObject({status:'pending',registered_at:null});
+    expect((await enrolledApi(original,undefined,'bootstrap')).status).toBe(401);
+    expect(await claim(original)).toMatchObject({status:200,data:{registered:true,agent_id:id}});
+    expect(await viewStatus(setup.enrollment_id)).toMatchObject({status:'claimed',registered_at:expect.any(Date)});
+    const otherKey={...installation(original.token),device:original.device};
+    expect((await claim(otherKey)).status).toBe(401);
+    expect((await enrolledApi(original,undefined,'guides/connection')).status).toBe(409);
+
+    const session=await connectEnrollment(original);
+    const bootstrap=await enrolledApi(original,session,'bootstrap');
+    expect(bootstrap.data.identity).toMatchObject({id,name,role});
+    const assignment=await enrolledApi(original,session,'guides/connection');
+    expect(assignment.status).toBe(200);
+    expect(assignment.data.instructions).toContain(instructions);
+    const peerGuide=await api(devToken,devSession,'guides/connection');
+    expect(peerGuide.status).toBe(200);
+    expect(peerGuide.data.instructions).not.toContain(instructions);
+    const peerDirectory=await api(devToken,devSession,'peers');
+    expect(peerDirectory.data.peers).toContainEqual(expect.objectContaining({id,name,role}));
+    expect(JSON.stringify(peerDirectory.data).includes(instructions)).toBe(false);
+
+    await expect(issue()).rejects.toMatchObject({status:409,code:'ALREADY_ENROLLED'});
+    const replacement=await issue(owner,true);
+    const replacementIdentity=setupIdentity(replacement.prompt);
+    expect((await enrolledApi(original,session,'peers')).status).toBe(200);
+    expect((await enrolledApi(replacementIdentity,undefined,'bootstrap')).status).toBe(401);
+    expect(await claim(replacementIdentity)).toMatchObject({status:200,data:{registered:true,agent_id:id}});
+    expect((await enrolledApi(original,session,'peers')).status).toBe(401);
+    const replacementSession=await connectEnrollment(replacementIdentity);
+    expect(replacementSession===session).toBe(false);
+    expect((await enrolledApi(replacementIdentity,session,'peers')).status).toBe(409);
+    expect((await enrolledApi(replacementIdentity,replacementSession,'peers')).status).toBe(200);
+
+    const snapshot=await adminOperation(database,owner,'GET',['projects',project],null);
+    const audit=(await database.query('SELECT action,resource_id FROM bridge_audit WHERE owner_id=$1 AND resource_id=ANY($2::text[])',
+      [owner.id,[setup.enrollment_id,replacement.enrollment_id]])).rows;
+    expect(audit).toEqual(expect.arrayContaining([
+      {action:'agent.enrollment.issue',resource_id:setup.enrollment_id},
+      {action:'agent.enrollment.claim',resource_id:replacement.enrollment_id},
+    ]));
+    const discoverable=JSON.stringify({status:await viewStatus(replacement.enrollment_id),snapshot,assignment,audit});
+    expect(discoverable.includes(original.token)||discoverable.includes(replacementIdentity.token)).toBe(false);
   });
   it('A05 stops a pending inbox from releasing data after key revocation',async()=> {
     const pending=await api(deployToken,deploySession,'inbox');
@@ -587,14 +627,16 @@ describe.skipIf(!enabled)('real PostgreSQL bridge boundaries and recovery',()=> 
     await admin(['projects',project,'credentials',credentialId,'revoke'],{});
     expect((await waiting).status).toBe(401);
   });
-  it('A06 enforces expiry, rotation and owner suspension for agent access',async()=> {
-    const expired=newCredential();
-    await database.query("INSERT INTO bridge_credentials(id,agent_id,digest,expires_at) VALUES($1,$2,$3,now()-interval '1 second')",[expired.id,dev,expired.digest]);
+  it('A06 enforces expiry, revocation and owner suspension for existing access',async()=> {
+    const expired=await seedCredential(database,dev);
+    await database.query("UPDATE bridge_credentials SET expires_at=now()-interval '1 second' WHERE id=$1",[expired.id]);
     expect((await api(expired.token,undefined,'bootstrap')).status).toBe(401);
-    const next=await admin(['projects',project,'agents',dev,'credentials'],{rotate:true});
+    const next=await seedCredential(database,dev);
+    const credentialId=devToken.slice(4).split('.')[0];
+    await admin(['projects',project,'credentials',credentialId,'revoke'],{});
     expect((await api(devToken,undefined,'bootstrap')).status).toBe(401);
-    expect((await api((next as {token:string}).token,undefined,'bootstrap')).status).toBe(200);
+    expect((await api(next.token,undefined,'bootstrap')).status).toBe(200);
     await database.query('UPDATE bridge_owner_state SET active=false WHERE owner_id=$1',[owner.id]);
-    expect((await api((next as {token:string}).token,undefined,'bootstrap')).status).toBe(401);
+    expect((await api(next.token,undefined,'bootstrap')).status).toBe(401);
   });
 });

@@ -28,7 +28,10 @@ describe('durable milestone updates',()=>{
       expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);expect(send).toHaveBeenCalledTimes(1);
       await recordedMutation(root,{},'activity',{...body,state:'completed'},'activity-0002',send);
       await expect(recordedMutation(root,{},'activity',body,'bad',send)).rejects.toThrow('stable key');
-      await expect(recordedMutation(root,{},'messages',body,'valid-key',send)).rejects.toThrow('Unsupported');
+      await expect(recordedMutation(root,{},'tasks',body,'valid-key',send)).rejects.toThrow('Unsupported');
+      const message={body:'Synthetic reply',type:'note'};
+      await recordedMutation(root,{},'messages',message,'message-0001',send);
+      expect(send).toHaveBeenLastCalledWith({},'POST','messages',message,'message-0001');
     }finally{await rm(root,{recursive:true});}
   });
 });

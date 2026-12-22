@@ -1,19 +1,24 @@
+import {setRuntimePolicy} from './agent-runtime';
+import {advanceWorkflow} from './workflows';
+import {ownerDecision,pendingDecisions} from './agent-decisions';
+import {signalProject} from './live-changes';
 import {boardView,boardHistory,boardMetadata,publishBoardPost,moderateBoard,markBoardRead} from './project-board';
-import { accessDays, accessExpiry } from './access-duration';
+import { accessDays } from './access-duration';
 import {appearanceSchema} from './agent-appearance-schema';
 import {promptTemplateSchema,workInstructionsSchema,requireCustomInstructions} from './agent-template-schema';
-import {codexInstructions,roleWorkInstructions,promptTemplateNames,templateDescriptions,type PromptTemplate} from './agent-instructions';
-import {operationalInstructions,startupInstructions} from '../../scripts/kit-prompts.mjs';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { prepareAgentAccess } from './kit-access';
+import {roleWorkInstructions,promptTemplateNames,templateDescriptions,type PromptTemplate} from './agent-instructions';
+import { randomUUID } from 'node:crypto';
+import { chatTest, latestChatTests } from './chat-tests';
+import { assignmentGuide } from './agent-enrollment';
+import { ownerDiscussion, pauseRestrictedRooms } from './discussions';
 import { agentStatuses } from './agent-monitor';
 import { z } from 'zod';
 import type { Pool } from 'pg';
 import { transaction, type Transaction } from './db';
-import { audit, digest, newCredential } from './agent-auth';
+import { audit, digest } from './agent-auth';
 import { fail, inaccessible, label, uuid } from './protocol';
 import { messageBody } from './protocol';
-import { idempotent } from './messaging';
+import { idempotent, ownerConversation } from './messaging';
 
 export type Owner = { id: string; email: string; userId?:string; role?:'platform'|'project' };
 export async function ownerTransaction<T>(database: Pool, owner: Owner, work: (client: Transaction)=>Promise<T>) {
@@ -56,8 +61,11 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
     }
     if(path[0]!=='projects' || path.length<2) inaccessible();
     const id=uuid.parse(path[1]);
-    await projectFor(client,owner,id);
+    const currentProject=await projectFor(client,owner,id);
     const actor={id:owner.userId??owner.id,owner_id:owner.id,project_id:id};
+    if(path[2]==='decisions')return ownerDecision(client,actor,currentProject.state,method,path.slice(3),body,options.key??null);
+    if(path[2]==='discussions')return ownerDiscussion(client,actor,currentProject.state,method,path.slice(3),body,options.key??null);
+    if(path.length===5&&path[2]==='agents'&&path[4]==='chat-test')return chatTest(client,actor,uuid.parse(path[3]),method,body,options.key??null);
     if(path[2]==='board'){
       const viewer=options.query?.has('view_as')?uuid.parse(options.query.get('view_as')):null;
       if(method!=='GET'&&viewer)fail(403,'BOARD_PREVIEW_READ_ONLY','Leave the agent preview before posting.');
@@ -84,7 +92,8 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
     }
     if((method==='GET'||method==='POST')&&path.length===5&&path[2]==='agents'&&path[4]==='instructions') {
       const agentId=uuid.parse(path[3]);
-      const result=await client.query(`SELECT a.name,a.role,a.description,a.appearance,COALESCE(a.chat_visible,a.role='development') AS chat_visible,a.prompt_template,a.work_instructions,a.instructions_revision,p.name AS project_name FROM bridge_agents a JOIN bridge_projects p ON p.id=a.project_id WHERE a.id=$1 AND a.project_id=$2`,[agentId,id]);
+      const result=await client.query(`SELECT a.name,a.role,a.description,a.appearance,
+        COALESCE(a.chat_visible,true) AS chat_visible,a.prompt_template,a.work_instructions,a.instructions_revision,p.name AS project_name FROM bridge_agents a JOIN bridge_projects p ON p.id=a.project_id WHERE a.id=$1 AND a.project_id=$2`,[agentId,id]);
       if(!result.rowCount)inaccessible();
       const agent=result.rows[0];
       if(method==='POST') {
@@ -100,7 +109,18 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
         agent.instructions_revision++;
         await audit(client,actor,'agent.instructions.update',agentId);
       }
-      return {appearance:agent.appearance,description:agent.description??templateDescriptions[(agent.prompt_template??agent.role) as PromptTemplate],name:agent.name,chat_visible:agent.chat_visible,prompt_template:agent.prompt_template??agent.role,templates:Object.entries(promptTemplateNames).map(([id,name])=>({id,name,instructions:roleWorkInstructions(id)})),instructions:codexInstructions(agent,agentId),work_instructions:agent.work_instructions??roleWorkInstructions(agent.prompt_template??agent.role),default_instructions:roleWorkInstructions(agent.prompt_template??agent.role),customized:agent.work_instructions!==null,revision:agent.instructions_revision,runtime:operationalInstructions,startup:startupInstructions(agent.name)};
+      const template=agent.prompt_template??agent.role;
+      const defaults=roleWorkInstructions(template);
+      return {
+        appearance:agent.appearance,description:agent.description??templateDescriptions[template as PromptTemplate],
+        name:agent.name,chat_visible:agent.chat_visible,prompt_template:template,
+        templates:Object.entries(promptTemplateNames).map(([id,name])=>({id,name,instructions:roleWorkInstructions(id)})),
+        instructions:assignmentGuide(agent),
+        work_instructions:agent.work_instructions??defaults,default_instructions:defaults,
+        customized:agent.work_instructions!==null,revision:agent.instructions_revision,
+        runtime:'Start one listener for this manual session. Use runtime notifications only when supported and enabled. Otherwise check the inbox at work checkpoints or use a bounded wait.',
+        startup:'Connect with the saved identity. Read bootstrap, guides/connection and guides/workflow. Check permitted peers, pending messages and unfinished tasks.',
+      };
     }
 
     if(method==='GET'&&path.length===3&&path[2]==='conversations'){
@@ -108,18 +128,27 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
       const search=z.string().max(200).parse(options.query?.get('q')??'');
       const rows=await client.query(`SELECT c.*,m.latest_message,count(*) OVER() AS total FROM bridge_conversations c
         JOIN bridge_agents a ON a.id=c.agent_a JOIN bridge_agents b ON b.id=c.agent_b
-        LEFT JOIN LATERAL(SELECT to_jsonb(message) AS latest_message,message.created_at FROM bridge_messages message
-          WHERE message.conversation_id=c.id ORDER BY message.sequence DESC LIMIT 1) m ON true
+        LEFT JOIN LATERAL(SELECT to_jsonb(message)||jsonb_build_object('sequence',message.sequence::text,'change_id',message.change_id::text) AS latest_message,
+            message.created_at FROM bridge_messages message
+          WHERE message.conversation_id=c.id AND message.type<>'discussion_turn' ORDER BY message.sequence DESC LIMIT 1) m ON true
         WHERE c.project_id=$1 AND ($2='' OR strpos(lower(a.name||' / '||b.name),lower($2))>0
-          OR EXISTS(SELECT 1 FROM bridge_messages message WHERE message.conversation_id=c.id AND strpos(lower(message.body),lower($2))>0))
+          OR EXISTS(SELECT 1 FROM bridge_messages message WHERE message.conversation_id=c.id AND message.type<>'discussion_turn' AND strpos(lower(message.body),lower($2))>0))
         ORDER BY COALESCE(m.created_at,c.created_at) DESC,c.id LIMIT 101 OFFSET $3`,[id,search,offset]);
       return {conversations:rows.rows.slice(0,100).map(({total,latest_message,...conversation})=>conversation),
         messages:rows.rows.slice(0,100).flatMap(row=>row.latest_message?[row.latest_message]:[]),has_more:rows.rows.length>100,total:Number(rows.rows[0]?.total??0)};
     }
     if(method==='GET'&&path.length===5&&path[2]==='conversations'&&path[4]==='messages') {
       const conversationId=uuid.parse(path[3]);
-      const convo=await client.query('SELECT retained_after FROM bridge_conversations WHERE id=$1 AND project_id=$2',[conversationId,id]);
+      const convo=await client.query('SELECT retained_after,COALESCE((SELECT max(change_id) FROM bridge_messages WHERE conversation_id=$1),0) AS latest FROM bridge_conversations WHERE id=$1 AND project_id=$2',[conversationId,id]);
       if(!convo.rowCount)inaccessible();
+      if(options.query?.has('after_change')){
+        if(options.query.has('before_sequence')||options.query.has('after_sequence'))fail(422,'INVALID_CURSOR','Use one message cursor.');
+        const after=z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v=>BigInt(v)<=9223372036854775807n).parse(options.query.get('after_change'));
+        const changes=await client.query('SELECT * FROM bridge_messages WHERE conversation_id=$1 AND change_id>$2 ORDER BY change_id LIMIT 101',[conversationId,after]);
+        const messages=changes.rows.slice(0,100);
+        return {messages,has_more:changes.rows.length>100,next_change:messages.at(-1)?.change_id??after,
+          retention_gap:Number(convo.rows[0].retained_after)>0?{removed_through_sequence:Number(convo.rows[0].retained_after)}:null};
+      }
       const after=z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(options.query?.get('after_sequence')??0);
       const before=options.query?.has('before_sequence')?z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).parse(options.query.get('before_sequence')):null;
       const rows=before===null
@@ -127,21 +156,32 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
         :await client.query('SELECT * FROM bridge_messages WHERE conversation_id=$1 AND sequence<$2 ORDER BY sequence DESC LIMIT 101',[conversationId,before]);
       const page=rows.rows.slice(0,100);
       const messages=before===null?page:page.reverse();
-      return {messages,has_more:rows.rows.length>100,next_sequence:messages.length?Number(messages[before===null?messages.length-1:0].sequence):(before??after),
+      return {messages,next_change:convo.rows[0].latest,has_more:rows.rows.length>100,next_sequence:messages.length?Number(messages[before===null?messages.length-1:0].sequence):(before??after),
         retention_gap:Number(convo.rows[0].retained_after)>0&&(before!==null||after<Number(convo.rows[0].retained_after))?{removed_through_sequence:Number(convo.rows[0].retained_after)}:null};
     }
-    if(method==='GET' && path.length===2) {
+    const chatState=path.length===3 && path[2]==='conversation-state';
+    if(method==='GET' && (path.length===2 || chatState)) {
       const environments=await client.query('SELECT * FROM bridge_environments WHERE project_id=$1 ORDER BY name',[id]);
-      const agents=await client.query(`SELECT a.id,a.public_id,a.name,a.role,a.description,a.appearance,COALESCE(a.prompt_template,a.role) AS prompt_template,COALESCE(a.chat_visible,a.role='development') AS chat_visible,a.environment_id,a.active,a.generation,a.last_seen_at,a.host_metrics,a.host_metrics_at,(a.session_id IS NOT NULL) AS has_session,
+      const agents=await client.query(`SELECT a.id,a.public_id,a.name,a.role,a.description,a.appearance,COALESCE(a.prompt_template,a.role) AS prompt_template,COALESCE(a.chat_visible,true) AS chat_visible,a.environment_id,a.active,a.generation,a.key_bound,a.last_seen_at,a.host_metrics,a.host_metrics_at,(a.session_id IS NOT NULL) AS has_session,
+        direct.id AS owner_conversation_id,
         CASE WHEN k.agent_id IS NULL THEN NULL ELSE jsonb_build_object('scheme',k.scheme,'public_key',k.public_key,'fingerprint',k.fingerprint) END AS recipient_key
-        FROM bridge_agents a LEFT JOIN bridge_recipient_keys k ON k.agent_id=a.id WHERE a.project_id=$1 ORDER BY a.name`,[id]);
-      const credentials=await client.query(`SELECT k.id,k.agent_id,k.expires_at,k.revoked_at,k.created_at,(k.kit_envelope IS NOT NULL AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>now())) AS download_pending FROM bridge_credentials k
+        FROM bridge_agents a LEFT JOIN bridge_recipient_keys k ON k.agent_id=a.id
+        LEFT JOIN bridge_conversations direct ON direct.project_id=a.project_id AND direct.agent_a=a.id AND direct.agent_b=a.id
+        WHERE a.project_id=$1 ORDER BY a.name`,[id]);
+      const pairings=await client.query('SELECT agent_a,agent_b,environment_id FROM bridge_pairings WHERE project_id=$1',[id]);
+      const statuses=await agentStatuses(client,owner.id,id);
+      const tests=await latestChatTests(client,id);
+      const context={pending_decisions:await pendingDecisions(client,id),project:currentProject,environments:environments.rows,pairings:pairings.rows,
+        agents:agents.rows.map(agent=>({...agent,status:statuses.get(agent.id),
+          access_mode:statuses.get(agent.id)?.access_mode,chat_test:tests.get(agent.id)??null}))};
+      if(chatState)return context;
+      const credentials=await client.query(`SELECT k.id,k.agent_id,k.expires_at,k.revoked_at,k.created_at,
+        CASE WHEN k.public_key IS NULL THEN k.enrollment_expires_at END AS claim_before FROM bridge_credentials k
         JOIN bridge_agents a ON a.id=k.agent_id WHERE a.project_id=$1 ORDER BY k.created_at DESC`,[id]);
       const conversations=await client.query('SELECT * FROM bridge_conversations WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100',[id]);
       const tasks=await client.query('SELECT * FROM bridge_tasks WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100',[id]);
       const messages=await client.query('SELECT * FROM bridge_messages WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100',[id]);
       const events=await client.query('SELECT id,actor_id,action,resource_id,created_at FROM bridge_audit WHERE project_id=$1 ORDER BY id DESC LIMIT 100',[id]);
-      const pairings=await client.query('SELECT agent_a,agent_b,environment_id FROM bridge_pairings WHERE project_id=$1',[id]);
       const transfers=await client.query(`SELECT t.*,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',o.id,'origin',o.origin,'expires_at',o.expires_at,'revoked_at',o.revoked_at,'cleanup_state',o.cleanup_state) ORDER BY o.created_at,o.id) FROM bridge_offers o WHERE o.transfer_id=t.id),'[]'::jsonb) AS offers,
         COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM bridge_receipts r WHERE r.transfer_id=t.id),'[]'::jsonb) AS receipts
         FROM bridge_transfers t WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100`,[id]);
@@ -150,9 +190,8 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
         p.expires_at,p.verified_at,p.purged_at,p.created_at,
         (SELECT to_jsonb(o) FROM bridge_package_outcomes o WHERE o.package_id=p.id ORDER BY o.created_at DESC,o.id DESC LIMIT 1) latest_outcome
         FROM bridge_packages p WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT 100`,[id]);
-      const statuses=await agentStatuses(client,owner.id,id);
-      return {project:await projectFor(client,owner,id),environments:environments.rows,agents:agents.rows.map(agent=>({...agent,status:statuses.get(agent.id)})),credentials:credentials.rows,
-        conversations:conversations.rows,tasks:tasks.rows,messages:messages.rows,audit:events.rows,pairings:pairings.rows,transfers:transfers.rows,packages:packages.rows};
+      return {...context,credentials:credentials.rows,conversations:conversations.rows,tasks:tasks.rows,
+        messages:messages.rows,audit:events.rows,transfers:transfers.rows,packages:packages.rows};
     }
     if(method!=='POST') fail(405,'METHOD_NOT_ALLOWED','Use a supported admin method.');
     if(path.length===3&&path[2]==='extend-validity') {
@@ -177,10 +216,11 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
       const agents=(await client.query('SELECT id FROM bridge_agents WHERE project_id=$1',[id])).rows.map(row=>row.id);
       await client.query(`DELETE FROM bridge_idempotency WHERE actor_id=ANY($1::text[]) OR
         (actor_id=$2 AND (operation=$3 OR operation=$5 OR operation IN (SELECT 'admin/tasks/'||id::text||'/cancel' FROM bridge_tasks WHERE project_id=$4)))`,[agents,owner.id,`admin/${id}/messages`,id,`admin/${id}/extend-validity`]);
+      await client.query("DELETE FROM bridge_idempotency WHERE operation LIKE $1 OR operation LIKE $2",[`admin/${id}/%`,`discussion/${id}/%`]);
       await client.query('DELETE FROM bridge_rate_windows WHERE actor_id=ANY($1::text[])',[agents]);
       await client.query('DELETE FROM bridge_receipts WHERE transfer_id IN (SELECT id FROM bridge_transfers WHERE project_id=$1)',[id]);
       await client.query('DELETE FROM bridge_offers WHERE transfer_id IN (SELECT id FROM bridge_transfers WHERE project_id=$1)',[id]);
-      for(const table of ['bridge_transfers','bridge_messages','bridge_tasks','bridge_conversations','bridge_pairings'])await client.query(`DELETE FROM ${table} WHERE project_id=$1`,[id]);
+      for(const table of ['bridge_workflows','bridge_transfers','bridge_messages','bridge_tasks','bridge_conversations','bridge_pairings'])await client.query(`DELETE FROM ${table} WHERE project_id=$1`,[id]);
       for(const table of ['bridge_credentials','bridge_recipient_keys'])await client.query(`DELETE FROM ${table} WHERE agent_id=ANY($1::uuid[])`,[agents]);
       await client.query('DELETE FROM bridge_boards WHERE project_id=$1',[id]);
       await client.query("DELETE FROM bridge_idempotency WHERE operation=$1",['board/'+id+'/posts']);
@@ -192,19 +232,14 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
       return {deleted:true,id};
     }
     if(path.length===3&&path[2]==='messages') {
-      const input=z.strictObject({conversation_id:uuid.optional(),recipient_agent_id:uuid,body:messageBody}).parse(body);
+      const input=z.strictObject({conversation_id:uuid.optional(),recipient_agent_id:uuid,body:messageBody,expects_reply:z.boolean().optional()}).parse(body);
       const recipient=await client.query('SELECT id,environment_id FROM bridge_agents WHERE id=$1 AND project_id=$2',[input.recipient_agent_id,id]);
       if(!recipient.rowCount)inaccessible();
-      let conversationId=input.conversation_id;
-      if(!conversationId) {
-        const direct=await client.query(`INSERT INTO bridge_conversations(id,project_id,environment_id,agent_a,agent_b,kind)
-          VALUES($1,$2,$3,$4,$4,'owner') ON CONFLICT(agent_a,agent_b) DO UPDATE SET agent_a=EXCLUDED.agent_a RETURNING id`,[randomUUID(),id,recipient.rows[0].environment_id,input.recipient_agent_id]);
-        conversationId=direct.rows[0].id;
-      }
+      const conversationId=input.conversation_id??(await ownerConversation(client,id,input.recipient_agent_id)).id;
       const convo=await client.query('SELECT * FROM bridge_conversations WHERE id=$1 AND project_id=$2 AND ($3=agent_a OR $3=agent_b)',[conversationId,id,input.recipient_agent_id]);
       if(!convo.rowCount)inaccessible();
       return idempotent(client,owner.id,`admin/${id}/messages`,options.key??null,input,async()=> {
-        const message=await ownerMessage(client,owner,convo.rows[0],input.recipient_agent_id,'note',input.body);
+        const message=await ownerMessage(client,owner,convo.rows[0],input.recipient_agent_id,'note',input.body,undefined,input.expects_reply??true);
         await audit(client,actor,'owner.message',message.id);return message;
       });
     }
@@ -218,12 +253,14 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
         const convo=(await client.query('SELECT * FROM bridge_conversations WHERE id=$1',[task.conversation_id])).rows[0];
         const messages=[];
         for(const recipient of [task.requester_id,task.assignee_id])messages.push(await ownerMessage(client,owner,convo,recipient,'cancel_request',input.evidence,taskId));
+        await advanceWorkflow(client,actor,{...task,cancellation_requested:true});
         await audit(client,actor,'owner.task.cancel',taskId);return {cancel_requested:true,notifications:messages};
       });
     }
     if(path.length===3 && path[2]==='state') {
       const input=z.strictObject({state:z.enum(['active','paused','archived'])}).parse(body);
       await client.query('UPDATE bridge_projects SET state=$2 WHERE id=$1',[id,input.state]);
+      if(input.state!=='active')await pauseRestrictedRooms(client,id);
       await audit(client,actor,`project.${input.state}`,id); return {state:input.state};
     }
     if(path.length===3 && path[2]==='environments') {
@@ -237,7 +274,6 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
       const agentId=randomUUID();
       await client.query('INSERT INTO bridge_agents(id,project_id,environment_id,name,role,prompt_template,work_instructions) VALUES($1,$2,$3,$4,$5,$6,$7)',[agentId,id,environment.id,`${input.name} Agent`,transportRole,template,input.work_instructions??null]);
       await audit(client,actor,'agent.create',agentId);
-      await prepareAgentAccess(client,owner.id,id,agentId);
       return environment;
     }
     if(path.length===3 && path[2]==='agents') {
@@ -266,6 +302,7 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
           WHERE a.project_id=$1 AND ($2::uuid IS NULL OR a.id=$2 OR b.id=$2) ON CONFLICT DO NOTHING`,[id,scope]);
         await client.query('DELETE FROM bridge_pairings WHERE project_id=$1 AND ($2::uuid IS NULL OR agent_a=$2 OR agent_b=$2)',[id,scope]);
       }
+      if(!input.enabled)await pauseRestrictedRooms(client,id);
       await audit(client,actor,input.enabled?'pairing.bulk.enable':'pairing.bulk.disable',scope??id);
       const pairings=await client.query('SELECT agent_a,agent_b,environment_id FROM bridge_pairings WHERE project_id=$1',[id]);
       return {saved:true,pairings:pairings.rows,links_in_scope:scope?Math.max(0,agents.rowCount!-1):agents.rowCount!*(agents.rowCount!-1)/2};
@@ -283,12 +320,14 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
         await client.query('INSERT INTO bridge_pairing_blocks(project_id,agent_a,agent_b) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[id,a,b]);
         await client.query('DELETE FROM bridge_pairings WHERE agent_a=$1 AND agent_b=$2',[a,b]);
       }
+      if(!input.enabled)await pauseRestrictedRooms(client,id);
       await audit(client,actor,input.enabled?'pairing.enable':'pairing.disable',a);return {paired:input.enabled};
     }
     if(path[2]==='agents' && path.length===5) {
       const agentId=uuid.parse(path[3]);
       const found=await client.query('SELECT id FROM bridge_agents WHERE id=$1 AND project_id=$2',[agentId,id]);
       if(!found.rowCount) inaccessible();
+      if(path[4]==='delivery-policy')return setRuntimePolicy(client,owner.id,agentId,body,actor.id);
       if(path[4]==='revoke-access') {
         z.strictObject({confirm:z.literal(true)}).parse(body);
         await client.query('UPDATE bridge_credentials SET revoked_at=now() WHERE agent_id=$1 AND revoked_at IS NULL',[agentId]);
@@ -300,24 +339,6 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
         await client.query('UPDATE bridge_agents SET name=$2,instructions_revision=instructions_revision+1 WHERE id=$1',[agentId,input.name]);
         await audit(client,actor,'agent.rename',agentId);return {id:agentId,name:input.name};
       }
-      if(path[4]==='credentials') {
-        if((await client.query('SELECT key_bound FROM bridge_agents WHERE id=$1',[agentId])).rows[0].key_bound)fail(409,'KEY_BOUND_AGENT','Generate replacement setup for this key-bound agent.');
-        const input=z.strictObject({expires_days:accessDays.default(30),rotate:z.boolean().default(false),overlap_seconds:z.number().int().min(0).max(3600).default(0)}).parse(body);
-        if(input.rotate) await client.query(`UPDATE bridge_credentials SET expires_at=LEAST(expires_at,now()+$2*interval '1 second'),
-          revoked_at=CASE WHEN $2=0 THEN now() ELSE revoked_at END WHERE agent_id=$1 AND revoked_at IS NULL`,[agentId,input.overlap_seconds]);
-        const credential=newCredential();
-        const expires=accessExpiry(input.expires_days);
-        await client.query('INSERT INTO bridge_credentials(id,agent_id,digest,expires_at) VALUES($1,$2,$3,$4)',[credential.id,agentId,credential.digest,expires]);
-        await audit(client,actor,input.rotate?'credential.rotate':'credential.issue',credential.id);
-        return {id:credential.id,token:credential.token,expires_at:expires,shown_once:true};
-      }
-      if(path[4]==='takeover') {
-        z.strictObject({confirm:z.literal(true)}).parse(body);
-        const grant=randomBytes(32).toString('base64url');
-        await client.query('UPDATE bridge_agents SET session_id=NULL,generation=generation+1,takeover_digest=$2 WHERE id=$1',[agentId,digest(grant)]);
-        await client.query("UPDATE bridge_tasks SET state='needs_reconciliation',updated_at=now() WHERE assignee_id=$1 AND state IN ('claimed','cancel_requested')",[agentId]);
-        await audit(client,actor,'session.takeover',agentId);return {authorized:true,takeover_token:grant,shown_once:true,instruction:'Provision this single-use grant privately to the replacement. Reconcile unfinished local work.'};
-      }
       if(path[4]==='recipient-key') {
         const input=z.strictObject({scheme:z.literal('age'),public_key:z.string().regex(/^age1[0-9a-z]{58}$/)}).parse(body);
         const fingerprint=digest(input.public_key);
@@ -328,24 +349,29 @@ export async function adminOperation(database: Pool,owner: Owner,method: string,
       if(path[4]==='state') {
         const input=z.strictObject({active:z.boolean()}).parse(body);
         await client.query('UPDATE bridge_agents SET active=$2 WHERE id=$1',[agentId,input.active]);
+        if(!input.active)await pauseRestrictedRooms(client,id);
         await audit(client,actor,input.active?'agent.enable':'agent.disable',agentId);return input;
       }
     }
     if(path[2]==='credentials' && path.length===5 && path[4]==='revoke') {
-      z.strictObject({}).parse(body);
+      const input=z.strictObject({unclaimed_only:z.boolean().default(false)}).parse(body);
       const credentialId=uuid.parse(path[3]);
       const found=await client.query(`UPDATE bridge_credentials k SET revoked_at=COALESCE(revoked_at,now()) FROM bridge_agents a
-        WHERE k.agent_id=a.id AND a.project_id=$1 AND k.id=$2 RETURNING k.id`,[id,credentialId]);
+        WHERE k.agent_id=a.id AND a.project_id=$1 AND k.id=$2
+          AND (NOT $3::boolean OR (k.enrollment_expires_at IS NOT NULL AND k.bound_at IS NULL))
+        RETURNING k.id`,[id,credentialId,input.unclaimed_only]);
+      if(!found.rowCount && input.unclaimed_only)fail(409,'PROMPT_UNAVAILABLE','This prompt is no longer pending. Refresh to check the agent’s access.');
       if(!found.rowCount) inaccessible();
+      await signalProject(client,id);
       await audit(client,actor,'credential.revoke',credentialId);return {revoked:true};
     }
     inaccessible();
   });
 }
 
-async function ownerMessage(client:Transaction,owner:Owner,convo:Record<string,any>,recipient:string,type:string,body:string,taskId?:string) {
+async function ownerMessage(client:Transaction,owner:Owner,convo:Record<string,any>,recipient:string,type:string,body:string,taskId?:string,expectsReply?:boolean) {
   const sequence=await client.query('UPDATE bridge_conversations SET next_sequence=next_sequence+1 WHERE id=$1 RETURNING next_sequence-1 AS sequence',[convo.id]);
-  const result=await client.query(`INSERT INTO bridge_messages(id,project_id,environment_id,conversation_id,sequence,sender_id,author_type,recipient_agent_id,type,body,task_id)
-    VALUES($1,$2,$3,$4,$5,NULL,'owner',$6,$7,$8,$9) RETURNING *`,[randomUUID(),convo.project_id,convo.environment_id,convo.id,sequence.rows[0].sequence,recipient,type,body,taskId??null]);
+  const result=await client.query(`INSERT INTO bridge_messages(id,project_id,environment_id,conversation_id,sequence,sender_id,author_type,recipient_agent_id,type,body,task_id,expects_reply,created_at)
+    VALUES($1,$2,$3,$4,$5,NULL,'owner',$6,$7,$8,$9,$10,clock_timestamp()) RETURNING *`,[randomUUID(),convo.project_id,convo.environment_id,convo.id,sequence.rows[0].sequence,recipient,type,body,taskId??null,expectsReply??null]);
   return {...result.rows[0],owner_id:owner.id};
 }

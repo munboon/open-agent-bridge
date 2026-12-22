@@ -6,14 +6,15 @@ import { agentTransaction, recordAttempt, type AgentIdentity } from '../src/lib/
 import type { Transaction } from '../src/lib/db';
 import { acknowledge, appendMessage, conversation, createConversation, idempotent, inbox } from '../src/lib/messaging';
 import { createTask, getTask, listTasks, taskMutation, validateTaskReplay } from '../src/lib/tasks';
+import { fixtureAccess, fixtureRequest, seedCredential } from './support/seed-credential';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL cancellation and replay regressions', () => {
   let database: Pool;
   const owner = { id: randomUUID(), email: `recovery-${randomUUID()}@example.test` };
   let project: string, environment: string, developer: string, deployment: string, conversationId: string;
   const access = {
-    developer: { token: '', session: randomUUID() },
-    deployment: { token: '', session: randomUUID() },
+    developer: { token: '', session: '', generation: 0 },
+    deployment: { token: '', session: '', generation: 0 },
   };
   const admin = async (route: string[], body: unknown) => {
     // Bare fixtures: environment provisioning is covered separately.
@@ -21,7 +22,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL cancellation and rep
     return adminOperation(database, owner, 'POST', route, body);
   };
   function run<T>(role: keyof typeof access, work: (client: Transaction, who: AgentIdentity) => Promise<T>) {
-    return agentTransaction(database, access[role], work, true);
+    const { token, session } = access[role];
+    return agentTransaction(database, fixtureAccess(token, session), work, true);
+  }
+  async function open(role: keyof typeof access) {
+    const { token } = access[role];
+    const response = await fixtureRequest(database, token, null, 'sessions', {});
+    expect(response.status).toBe(200);
+    const { session_id, generation } = await response.json() as { session_id: string; generation: number };
+    access[role] = { token, session: session_id, generation };
+  }
+  async function restart(role: keyof typeof access) {
+    const previous = access[role];
+    const closed = await fixtureRequest(database, previous.token, previous.session, 'sessions/current/close', {});
+    expect(closed.status).toBe(200);
+    expect(await closed.json()).toEqual({ closed: true });
+    await open(role);
+    expect(access[role].session).not.toBe(previous.session);
+    expect(access[role].generation).toBe(previous.generation + 1);
   }
   async function pendingTask() {
     return run('developer', (client, who) => createTask(client, who, {
@@ -46,11 +64,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL cancellation and rep
     developer = (await admin(['projects', project, 'agents'], { name: 'Developer', role: 'development', environment_id: environment }) as { id: string }).id;
     deployment = (await admin(['projects', project, 'agents'], { name: 'Deployment', role: 'deployment', environment_id: (await admin(['projects', project, 'environments'], {name:'Deployment host'}) as {id:string}).id }) as { id: string }).id;
     await admin(['projects', project, 'pairings'], { agent_a: developer, agent_b: deployment });
-    access.developer.token = (await admin(['projects', project, 'agents', developer, 'credentials'], {}) as { token: string }).token;
-    access.deployment.token = (await admin(['projects', project, 'agents', deployment, 'credentials'], {}) as { token: string }).token;
+    access.developer.token = (await seedCredential(database,developer)).token;
+    access.deployment.token = (await seedCredential(database,deployment)).token;
     // Deliberately different generations expose requester-vs-claimant corruption.
-    await database.query('UPDATE bridge_agents SET session_id=$2,generation=7 WHERE id=$1', [developer, access.developer.session]);
-    await database.query('UPDATE bridge_agents SET session_id=$2,generation=3 WHERE id=$1', [deployment, access.deployment.session]);
+    await open('developer');
+    await open('deployment');
+    await restart('developer');
+    expect(access.developer.generation).not.toBe(access.deployment.generation);
     conversationId = (await run('developer', (client, who) => createConversation(client, who, deployment))).id;
   });
 
@@ -88,26 +108,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL cancellation and rep
   });
 
   it.each(['revoked', 'expired'])('does not charge the replacement agent budget for a %s credential', async (state) => {
-    const old = await admin(['projects', project, 'agents', developer, 'credentials'], {}) as { id: string; token: string };
-    const id = old.token.slice(4).split('.')[0];
+    const old = await seedCredential(database,developer);
+    const id = old.id;
     if (state === 'revoked') await admin(['projects', project, 'credentials', id, 'revoke'], {});
     else await database.query("UPDATE bridge_credentials SET expires_at=now()-interval '1 second' WHERE id=$1", [id]);
     const before = await database.query('SELECT window_start,count FROM bridge_rate_windows WHERE actor_id=$1 ORDER BY window_start', [developer]);
     try { await recordAttempt(database, old.token); } catch (error) { expect(error).toMatchObject({ status: 429 }); }
     const after = await database.query('SELECT window_start,count FROM bridge_rate_windows WHERE actor_id=$1 ORDER BY window_start', [developer]);
     expect(after.rows).toEqual(before.rows);
-    await expect(agentTransaction(database, { token: old.token }, async () => true, false)).rejects.toMatchObject({ status: 401 });
+    await expect(agentTransaction(database, fixtureAccess(old.token), async () => true, false)).rejects.toMatchObject({ status: 401 });
     expect(await run('developer', async () => true)).toBe(true);
   });
 
   it('preserves the assignee claim when a different-generation requester cancels', async () => {
     const claimed = await claimedTask();
     const cancelled = await run('developer', (client, who) => taskMutation(client, who, claimed.task.id, 'cancel', {}));
-    expect(cancelled.task).toMatchObject({ state: 'cancel_requested', cancellation_requested: true, session_generation: 3 });
+    expect(cancelled.task).toMatchObject({ state: 'cancel_requested', cancellation_requested: true, session_generation: access.deployment.generation });
     const completed = await run('deployment', (client, who) => taskMutation(client, who, claimed.task.id, 'events', {
       type: 'completed', evidence: 'Synthetic operation completed before cancellation arrived.', claim_generation: claimed.task.claim_generation,
     }));
-    expect(completed.task).toMatchObject({ state: 'completed', cancellation_requested: true, session_generation: 3 });
+    expect(completed.task).toMatchObject({ state: 'completed', cancellation_requested: true, session_generation: access.deployment.generation });
   });
 
   it('keeps cancellation through lease expiry and denies renewed execution', async () => {
@@ -175,22 +195,37 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL cancellation and rep
   });
 
   it('rejects cached claim success after cancellation or session replacement', async () => {
-    const created = await pendingTask();
-    const id = created.task.id, key = randomUUID();
-    const claim = () => run('deployment', (client, who) => idempotent(client, who.id, 'regression-claim', key, {},
-      () => taskMutation(client, who, id, 'claim', {}), (response) => validateTaskReplay(client, who, id, 'claim', response)));
-    const original = await claim();
-    expect((await claim()).task.claim_generation).toBe(original.task.claim_generation);
-    const previousSession = access.deployment.session;
-    access.deployment.session = randomUUID();
-    await database.query('UPDATE bridge_agents SET session_id=$2,generation=4 WHERE id=$1', [deployment, access.deployment.session]);
-    try { await expect(claim()).rejects.toMatchObject({ status: 409, code: 'CLAIM_STALE' }); }
-    finally {
-      access.deployment.session = previousSession;
-      await database.query('UPDATE bridge_agents SET session_id=$2,generation=3 WHERE id=$1', [deployment, previousSession]);
+    async function cachedClaim() {
+      const { task: { id } } = await pendingTask();
+      const key = randomUUID();
+      const claim = () => run('deployment', (client, who) => idempotent(client, who.id, 'regression-claim', key, {},
+        () => taskMutation(client, who, id, 'claim', {}), (response) => validateTaskReplay(client, who, id, 'claim', response)));
+      const original = await claim();
+      expect((await claim()).task.claim_generation).toBe(original.task.claim_generation);
+      return { id, claim };
     }
-    await run('developer', (client, who) => taskMutation(client, who, id, 'cancel', {}));
-    await expect(claim()).rejects.toMatchObject({ status: 409, code: 'CLAIM_STALE' });
+    const cancelled = await cachedClaim();
+    await run('developer', (client, who) => taskMutation(client, who, cancelled.id, 'cancel', {}));
+    await expect(cancelled.claim()).rejects.toMatchObject({ status: 409, code: 'CLAIM_STALE' });
+
+    const replaced = await cachedClaim();
+    const previous = access.deployment;
+    await restart('deployment');
+    await expect(agentTransaction(database, fixtureAccess(previous.token, previous.session), async () => true))
+      .rejects.toMatchObject({ status: 409, code: 'SESSION_CONFLICT' });
+    await expect(replaced.claim()).rejects.toMatchObject({ status: 409, code: 'CLAIM_STALE' });
+
+    // A restored claim row can still carry the old generation even after a valid reconnect.
+    const restored = await database.query(
+      "UPDATE bridge_tasks SET state='claimed',lease_until=now()+interval '5 minutes' WHERE id=$1 AND session_generation=$2",
+      [replaced.id, previous.generation],
+    );
+    expect(restored.rowCount).toBe(1);
+    try {
+      await expect(replaced.claim()).rejects.toMatchObject({ status: 409, code: 'CLAIM_STALE' });
+    } finally {
+      await database.query("UPDATE bridge_tasks SET state='needs_reconciliation' WHERE id=$1", [replaced.id]);
+    }
   });
 
   it('delivers conversation sequence order even when transaction timestamps disagree', async () => {

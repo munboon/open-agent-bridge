@@ -32,10 +32,10 @@ async function maintenance(client: Transaction, owners: string[], days: number, 
   const messages = await client.query<{ removed: string; retired: string; conversations: string }>(`
     WITH eligible AS (
       SELECT c.id, COALESCE((SELECT min(m.sequence) FROM bridge_messages m WHERE m.conversation_id=c.id
-        AND (m.acknowledged_at IS NULL OR m.created_at>=now()-$2*interval '1 day')),c.next_sequence) AS keep_from
+        AND ((m.acknowledged_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>now())) OR m.created_at>=now()-$2*interval '1 day')),c.next_sequence) AS keep_from
       FROM bridge_conversations c JOIN bridge_projects p ON p.id=c.project_id
       WHERE p.owner_id=ANY($1::text[])
-        AND NOT EXISTS(SELECT 1 FROM bridge_messages m WHERE m.conversation_id=c.id AND m.acknowledged_at IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM bridge_messages m WHERE m.conversation_id=c.id AND m.acknowledged_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>now()))
         AND NOT EXISTS(SELECT 1 FROM bridge_tasks t WHERE t.conversation_id=c.id AND t.state NOT IN ('completed','failed','cancelled'))
         AND NOT EXISTS(SELECT 1 FROM bridge_transfers t WHERE t.conversation_id=c.id AND
           (t.state NOT IN ('verified','failed','expired','cancelled') OR t.cleanup_state<>'confirmed'
@@ -43,7 +43,7 @@ async function maintenance(client: Transaction, owners: string[], days: number, 
              (o.cleanup_state<>'confirmed' OR (o.revoked_at IS NULL AND o.expires_at>now())))))
     ), removed AS (
       DELETE FROM bridge_messages m USING eligible e WHERE m.conversation_id=e.id AND m.sequence<e.keep_from
-        AND m.acknowledged_at IS NOT NULL AND m.created_at<now()-$2*interval '1 day'
+        AND (m.acknowledged_at IS NOT NULL OR m.expires_at<=now()) AND m.created_at<now()-$2*interval '1 day'
       RETURNING m.id,m.conversation_id,m.sequence
     ), retired AS (
       UPDATE bridge_idempotency i SET response='{}'::jsonb,retired=true
@@ -57,6 +57,17 @@ async function maintenance(client: Transaction, owners: string[], days: number, 
       WHERE c.id=r.conversation_id RETURNING c.id
     ) SELECT (SELECT count(*) FROM removed) AS removed,(SELECT count(*) FROM retired) AS retired,
       (SELECT count(*) FROM gaps) AS conversations`, [owners, days]);
+  // A room and its turns are one retained transcript. Drop only closed rooms
+  // after their full retention window, including the matching replay responses.
+  const rooms = await client.query(`WITH removed AS (
+    DELETE FROM bridge_discussions d USING bridge_projects p
+    WHERE d.project_id=p.id AND p.owner_id=ANY($1::text[])
+      AND GREATEST(d.updated_at,d.expires_at)<now()-$2*interval '1 day' RETURNING d.id,d.project_id
+  ), retired AS (
+    UPDATE bridge_idempotency i SET response='{}'::jsonb,retired=true WHERE NOT i.retired
+      AND EXISTS(SELECT FROM removed r WHERE i.operation LIKE 'discussion/'||r.project_id::text||'/%' AND i.response->>'id'=r.id::text)
+    RETURNING i.actor_id
+  ) SELECT count(*) AS removed FROM removed`,[owners,days]);
   const board = await client.query(`WITH eligible AS (
     SELECT p.id AS root_id FROM bridge_board_posts p JOIN bridge_projects project ON project.id=p.project_id
     WHERE project.owner_id=ANY($1::text[]) AND p.parent_id IS NULL
@@ -87,7 +98,7 @@ async function maintenance(client: Transaction, owners: string[], days: number, 
     await client.query("INSERT INTO bridge_audit(owner_id,actor_id,action) VALUES($1,'local-maintenance','maintenance.retention')", [owner]);
   }
   const result = messages.rows[0];
-  return { board_posts_removed:Number(board.rows[0].removed),owners: owners.length, messages_removed: Number(result.removed), conversations_with_gap: Number(result.conversations),
+  return { discussions_removed:Number(rooms.rows[0].removed),board_posts_removed:Number(board.rows[0].removed),owners: owners.length, messages_removed: Number(result.removed), conversations_with_gap: Number(result.conversations),
     idempotency_retired: Number(result.retired), envelopes_purged: envelopes.rowCount ?? 0,
     rate_windows_removed: rates.rowCount ?? 0, audit_events_removed: audits.rowCount ?? 0 };
 }

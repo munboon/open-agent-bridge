@@ -30,11 +30,12 @@ describe('explicit access duration',()=>{
   });
   it('publishes nullable input and response contracts with separate enrollment deadlines',()=>{
     const schemas=openapi.components.schemas as any;
-    for(const [name,field] of [['EnrollmentInput','expires_days'],['KitInput','expires_days'],['CredentialInput','expires_days'],['ExtendValidityInput','days']]){
+    for(const retired of ['KitInput','CredentialInput','CredentialIssued'])expect(schemas[retired]).toBeUndefined();
+    for(const [name,field] of [['EnrollmentInput','expires_days'],['ExtendValidityInput','days']]){
       const types=schemas[name].properties[field].anyOf;expect(types).toContainEqual({type:'null'});
       expect(types).toContainEqual(expect.objectContaining({type:'integer',minimum:1,maximum:90}));
     }
-    for(const schema of [schemas.CredentialIssued.properties.expires_at,schemas.ProjectSnapshot.properties.credentials.items.properties.expires_at,schemas.EnrollmentIssued.properties.access_expires_at])expect(schema.anyOf).toContainEqual({type:'null'});
+    for(const schema of [schemas.ProjectSnapshot.properties.credentials.items.properties.expires_at,schemas.EnrollmentIssued.properties.access_expires_at])expect(schema.anyOf).toContainEqual({type:'null'});
     expect(schemas.EnrollmentIssued.properties.expires_at.type).toBe('string');
     expect((openapi.paths['/api/admin/projects/{id}/agents/{agent_id}/enrollment'].post.responses as any)['200'].content['application/json'].schema.$ref).toBe('#/components/schemas/EnrollmentIssued');
   });

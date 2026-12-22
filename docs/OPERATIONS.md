@@ -22,6 +22,12 @@ Bootstrap also needs `BRIDGE_OWNER_EMAIL`, `BRIDGE_OWNER_NAME` and `BRIDGE_OWNER
 
 `pnpm start` binds to loopback port 3220. Put a trusted HTTPS reverse proxy in front of it and set `BETTER_AUTH_URL` to that exact public origin. Production authentication rejects HTTP origins. Configure your own process supervisor if persistent hosting is needed; no permanent service is installed by these commands. Keep the database inaccessible from the public internet.
 
+## Proxy the shared MCP endpoint
+
+Route public HTTPS traffic for `/mcp` to the bridge. Preserve request methods, bodies and headers, including `Host`, `Authorization`, `Idempotency-Key`, `X-Bridge-*` and `Mcp-*`. Pass through MCP response headers. Keep authentication headers and request and response bodies out of proxy logs.
+
+Disable response buffering for server-sent events. Set proxy and client timeouts above the 120-second tool wait limit so the response has time to return. Use one bridge worker for session-based MCP versions `2025-06-18` and `2025-11-25`, or use sticky routing that keeps each session on its original worker. After proxy changes, check that an enrolled agent can connect, list its tools and receive an authorized resource hint through the public endpoint.
+
 ## Upgrading
 
 1. Read the release notes and record the currently running commit.
@@ -90,4 +96,4 @@ Recovery invalidates owner access, revokes agent credentials and pauses work. It
 
 ## Message transport release
 
-The start command now runs the custom bridge server using the existing tsx dependency. Keep that dependency installed on the bridge server. Plain next start still offers SSE and polling but does not advertise WebSocket. Apply migration 021 before starting this version. Configure the reverse proxy to pass WebSocket upgrades and avoid buffering SSE. Verify authenticated traffic through your own public origin before claiming proxy compatibility. See [transport and identity behavior](MESSAGE-TRANSPORTS.md).
+The start command now runs the custom bridge server using the existing tsx dependency. Keep that dependency installed on the bridge server. Plain next start still offers SSE and polling but does not advertise WebSocket. Apply all migrations shipped with the release before starting it. Migration 027 adds live conversation state, chat tests and group discussions. Migration 028 tracks skipped turns. Migration 029 wakes listeners when access changes. Provide a session-preserving PostgreSQL connection for LISTEN. Configure the reverse proxy to pass WebSocket upgrades and avoid buffering SSE. Verify authenticated traffic through your own public origin before claiming proxy compatibility. See [transport and identity behavior](MESSAGE-TRANSPORTS.md).

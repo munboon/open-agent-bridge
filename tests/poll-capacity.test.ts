@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll,beforeAll,describe,expect,it,vi } from 'vitest';
-import { newCredential } from '../src/lib/agent-auth';
-import { handleAgentRequest } from '../src/lib/agent-api';
+import { fixtureRequest, seedCredential } from './support/seed-credential';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('O03 process-local polling and rate capacity',()=>{
   let database:Pool;
   const owner=randomUUID(),project=randomUUID(),environment=randomUUID();
-  const agents=Array.from({length:102},()=>({id:randomUUID(),session:randomUUID(),credential:newCredential()}));
+  const agents=Array.from({length:102},()=>({id:randomUUID(),session:randomUUID(),token:''}));
   const application=`oab-capacity-${randomUUID()}`;
   const controllers:AbortController[]=[];
   const pending:Promise<Response>[]=[];
   function request(index:number,path='inbox?wait_seconds=20',signal?:AbortSignal){
-    return handleAgentRequest(new Request(`http://127.0.0.1/api/v1/${path}`,{headers:{Authorization:`Bearer ${agents[index].credential.token}`,'X-Bridge-Session':agents[index].session},signal}),database);
+    const {token,session}=agents[index];
+    return fixtureRequest(database,token,session,path,undefined,undefined,signal);
   }
   async function until(check:()=>Promise<boolean>,milliseconds=5000){
     const deadline=performance.now()+milliseconds;
@@ -21,7 +21,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('O03 process-local polling and r
   }
   beforeAll(async()=>{
     const url=new URL(process.env.TEST_DATABASE_URL!);
-    if(url.hostname!=='127.0.0.1'||url.port!=='55442'||url.pathname!=='/oab_test'||url.username!=='oab_test')throw new Error('Only the isolated project test database is permitted.');
+    if(!['postgresql:','postgres:'].includes(url.protocol)||url.hostname!=='127.0.0.1'||url.port!=='55442'
+      ||url.pathname!=='/oab_test'||url.username!=='oab_test'||url.search||url.hash)throw new Error('Only the isolated project test database is permitted.');
     database=new Pool({connectionString:url.toString(),max:8,connectionTimeoutMillis:5000,idleTimeoutMillis:30000,application_name:application});
     await database.query('INSERT INTO "user"(id,name,email,"createdAt","updatedAt") VALUES($1,\'Synthetic capacity owner\',$2,now(),now())',[owner,`${owner}@example.test`]);
     await database.query('INSERT INTO bridge_owner_state(owner_id) VALUES($1)',[owner]);
@@ -29,8 +30,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('O03 process-local polling and r
     await database.query("INSERT INTO bridge_environments(id,project_id,name) VALUES($1,$2,'Isolated')",[environment,project]);
     await database.query(`INSERT INTO bridge_agents(id,project_id,environment_id,name,role,session_id,generation)
       SELECT v.id,$1,$2,'Synthetic poller','deployment',v.session,1 FROM jsonb_to_recordset($3::jsonb) AS v(id uuid,session uuid)`,[project,environment,JSON.stringify(agents.map(({id,session})=>({id,session})))]);
-    await database.query(`INSERT INTO bridge_credentials(id,agent_id,digest,expires_at)
-      SELECT v.id,v.agent_id,v.digest,now()+interval '1 day' FROM jsonb_to_recordset($1::jsonb) AS v(id uuid,agent_id uuid,digest text)`,[JSON.stringify(agents.map(({id,credential})=>({id:credential.id,agent_id:id,digest:credential.digest})))]);
+    for(const agent of agents)agent.token=(await seedCredential(database,agent.id,1)).token;
   },10000);
   afterAll(async()=>{
     controllers.forEach(controller=>controller.abort());await Promise.allSettled(pending);

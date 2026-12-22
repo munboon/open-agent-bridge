@@ -13,6 +13,14 @@ describe('agent monitoring truth', () => {
     expect(agentStatus({...base,has_credential:true,valid_credential:false},now).connection).toBe('blocked');
     expect(agentStatus({...base,has_session:false,working:true},now).connection).toBe('disconnected');
   });
+  it('distinguishes unclaimed prompts from signed access', () => {
+    expect(agentStatus({...base,valid_credential:false,has_credential:false,pending_enrollment:true},now))
+      .toMatchObject({connection:'setup_needed',access_mode:'pending',provisioned:false});
+    expect(agentStatus({...base,valid_credential:false,has_credential:false},now))
+      .toMatchObject({connection:'setup_needed',access_mode:'none',provisioned:false});
+    expect(agentStatus({...base,pending_enrollment:true,key_bound:true},now))
+      .toMatchObject({connection:'connected',access_mode:'signed',provisioned:true});
+  });
   it('explains missing credentials and never-launched agents', () => {
     expect(agentStatus({...base,valid_credential:false,last_seen_at:null},now)).toMatchObject({connection:'blocked',provisioned:false});
     expect(agentStatus({...base,has_session:false,last_seen_at:null},now).connection).toBe('not_connected');

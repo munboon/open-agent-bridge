@@ -1,32 +1,34 @@
-import {randomUUID,randomBytes,generateKeyPairSync} from 'node:crypto';
+import {randomUUID,randomBytes} from 'node:crypto';
 import {Pool} from 'pg';
 import {beforeAll,beforeEach,afterEach,afterAll,it,describe,expect} from 'vitest';
 import {adminOperation} from '../src/lib/admin-service';
 import {handleAgentRequest} from '../src/lib/agent-api';
-import {signedHeaders} from '../scripts/bridge-client.mjs';
 import {maintainOwners} from '../scripts/maintain';
+import {fixtureHeaders,fixtureRequest,seedCredential} from './support/seed-credential';
+
+type Agent = {id:string;token:string;session:string;credential:string};
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('project board boundaries',()=>{
   let db:Pool,project:string,foreign:string;
-  let a:any,b:any,c:any,d:any;
+  let a:Agent,b:Agent,c:Agent,d:Agent;
   const owner={id:randomUUID(),email:randomUUID()+'@example.test'},oldEnvelope=process.env.BRIDGE_ENVELOPE_KEY;
   const admin=(path:string[],body:unknown={},query?:URLSearchParams,key:string=randomUUID(),method='POST')=>adminOperation(db,owner,method,path,body,{key,query});
   const board=(suffix:string[]=[],body:unknown={},query?:URLSearchParams,key?:string,method='GET')=>admin(['projects',project,'board',...suffix],body,query,key,method) as Promise<any>;
-  async function call(agent:any,path:string,body?:unknown,key=randomUUID()){
-    const raw=body===undefined?'':JSON.stringify(body),method=body===undefined?'GET':'POST';
-    const headers=agent.privateKey?signedHeaders({...agent,origin:'http://127.0.0.1'},method,'/api/v1/'+path,raw,key):{Authorization:'Bearer '+agent.token,'X-Bridge-Session':agent.session,'Content-Type':'application/json','Idempotency-Key':key};
-    const response=await handleAgentRequest(new Request('http://127.0.0.1/api/v1/'+path,{method,headers,body:body===undefined?undefined:raw}),db);
+  async function call(agent:Agent,path:string,body?:unknown,key=randomUUID()){
+    const response=await fixtureRequest(db,agent.token,agent.session,path,body,key);
     return {status:response.status,data:await response.json()};
   }
   async function identity(projectId:string,name:string){
     const env:any=await admin(['projects',projectId,'environments'],{name,create_agent:false});
     const agent:any=await admin(['projects',projectId,'agents'],{name,environment_id:env.id});
-    const access:any=await admin(['projects',projectId,'agents',agent.id,'credentials'],{expires_days:null});
-    const config={id:agent.id,token:access.token,session:'',credential:access.id};
-    config.session=(await call(config,'sessions',{})).data.session_id;return config;
+    const access=await seedCredential(db,agent.id,null);
+    const config:Agent={id:agent.id,token:access.token,session:'',credential:access.id};
+    const connected=await call(config,'sessions',{});
+    expect(connected.status).toBe(200);
+    return {...config,session:connected.data.session_id};
   }
-  const pair=(x:any,y:any,enabled:boolean)=>admin(['projects',project,'pairings'],{agent_a:x.id,agent_b:y.id,enabled});
-  const posts=async(agent:any,path='board/posts')=>(await call(agent,path)).data.posts as any[];
+  const pair=(x:Agent,y:Agent,enabled:boolean)=>admin(['projects',project,'pairings'],{agent_a:x.id,agent_b:y.id,enabled});
+  const posts=async(agent:Agent,path='board/posts')=>(await call(agent,path)).data.posts as any[];
   beforeAll(async()=>{
     const url=new URL(process.env.TEST_DATABASE_URL!);if(url.hostname!=='127.0.0.1'||url.port!=='55442'||url.pathname!=='/oab_test')throw Error('Isolated test database required');
     db=new Pool({connectionString:url.toString()});process.env.BRIDGE_ENVELOPE_KEY=randomBytes(32).toString('base64');
@@ -74,6 +76,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('project board boundaries',()=>{
     await expect(board(['posts'],{body:'Preview cannot post'},new URLSearchParams({view_as:a.id}),undefined,'POST')).rejects.toMatchObject({status:403});
     expect((await call(a,'board/posts',{body:'Cross-project audience',audience_agent_ids:[a.id,d.id]})).status).toBe(404);
   });
+  it('includes the author in a restricted post and rejects wider replies',async()=>{
+    const post=await call(b,'board/posts',{body:'For A',audience_agent_ids:[a.id]});
+    expect(post.status).toBe(200);
+    for(const viewer of [a,b])expect((await posts(viewer)).map(row=>row.id)).toEqual([post.data.id]);
+    expect(await posts(c)).toEqual([]);
+    const reply={parent_id:post.data.id,body:'Reply from B'};
+    expect((await call(b,'board/posts',{...reply,audience_agent_ids:[c.id]})).status).toBe(422);
+    expect((await call(b,'board/posts',{...reply,audience_agent_ids:[a.id]})).status).toBe(200);
+    expect(await posts(c)).toEqual([]);
+    expect((await posts(a)).map(row=>row.body)).toEqual(['For A','Reply from B']);
+  });
   it('keeps replay idempotent, rechecks parent access and returns current moderation state',async()=>{
     const key=randomUUID(),input={body:'Retry-safe'};
     const first=await call(a,'board/posts',input,key);expect(await call(a,'board/posts',input,key)).toEqual(first);
@@ -112,10 +125,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('project board boundaries',()=>{
     const sequences=(await db.query('SELECT sequence FROM bridge_board_posts WHERE project_id=$1',[project])).rows.map(r=>r.sequence);expect(new Set(sequences).size).toBe(3);
   });
   it('uses normal credential, signed-proof, session and project authorization',async()=>{
-    const keys=generateKeyPairSync('ed25519');a.privateKey=keys.privateKey.export({format:'pem',type:'pkcs8'});
-    await db.query('UPDATE bridge_credentials SET public_key=$2 WHERE id=$1',[a.credential,keys.publicKey.export({format:'pem',type:'spki'})]);
     expect((await call(a,'board/posts',{body:'Signed'})).status).toBe(200);
-    expect((await call({...a,privateKey:undefined},'board/posts')).status).toBe(401);
+    const target='/api/v1/board/posts';
+    const headers=new Headers(fixtureHeaders(a.token,a.session,'GET',target));
+    headers.delete('X-Bridge-Proof');
+    const response=await handleAgentRequest(new Request('http://127.0.0.1'+target,{headers}),db);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({code:'KEY_PROOF_INVALID'});
     expect((await call({...a,session:randomUUID()},'board/posts')).status).toBe(409);
     await admin(['projects',project,'credentials',a.credential,'revoke']);expect((await call(a,'board/posts')).status).toBe(401);
     await admin(['projects',project,'state'],{state:'archived'});expect((await call(b,'board/posts')).status).toBe(401);

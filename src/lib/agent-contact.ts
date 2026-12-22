@@ -23,7 +23,7 @@ export async function beginContact(client:Transaction,who:AgentIdentity,mode:'ss
  await client.query('UPDATE bridge_agents SET contact_state=$2 WHERE id=$1',[who.id,{generation:who.generation,mode,lease,next_at:null,listening_until:new Date(Date.now()+seconds*1000).toISOString()}]);
  return lease;
 }
-export async function finishContact(database:Pool,who:AgentIdentity,lease:string|null){
+export async function finishContact(database:Pool | Transaction,who:AgentIdentity,lease:string|null){
  if(lease)await database.query("UPDATE bridge_agents SET contact_state=contact_state || '{\"listening_until\":null}'::jsonb WHERE id=$1 AND generation=$2 AND contact_state->>'lease'=$3",[who.id,who.generation,lease]);
 }
 export async function recordShortPoll(client:Transaction,who:AgentIdentity){

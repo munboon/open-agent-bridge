@@ -26,8 +26,22 @@ function eventLabel(value: string) {
 }
 
 export function ProjectOverview({ snapshot, stale, onMessage, onAgents, onTasks, onAudit, onEnvironment, onExtend, onRefresh, onConfig, onManage }: Props) {
+  const starting = !stale && snapshot.project.state === 'active' && snapshot.tasks.length === 0 &&
+    snapshot.agents.some(agent => agent.active && agent.access_mode === 'none' && agent.status.connection === 'setup_needed') &&
+    !snapshot.agents.some(agent => agent.key_bound || agent.access_mode === 'signed');
   return <div className="project-overview">
-    <section className="overview-panel project-work-summary" aria-label="Reported project work"><div><h2>Project work</h2><p>Tasks reported to the bridge. Local work may not be reported.</p></div><strong>{snapshot.tasks.length} recent tasks</strong><span>{snapshot.tasks.filter(task=>task.state==='completed').length} completed</span><button className="button button-outline" onClick={onTasks}>View tasks<Icon name="arrow"/></button></section>
+    {starting && <section className="overview-panel project-work-summary" aria-label="First connection">
+      <div>
+        <h2>Connect your first agent</h2>
+        <p>Choose an agent below. Copy its setup prompt, paste it into the agent’s chat, then test the connection here.</p>
+      </div>
+    </section>}
+    {snapshot.tasks.length > 0 && <section className="overview-panel project-work-summary" aria-label="Reported project work">
+      <div><h2>Project work</h2><p>Tasks reported to the bridge. Local work may not be reported.</p></div>
+      <strong>{snapshot.tasks.length} recent {snapshot.tasks.length === 1 ? 'task' : 'tasks'}</strong>
+      <span>{snapshot.tasks.filter(task => task.state === 'completed').length} completed</span>
+      <button className="button button-outline" onClick={onTasks}>View tasks<Icon name="arrow"/></button>
+    </section>}
     <AgentControlCenter snapshot={snapshot} stale={stale} onAgents={onAgents} onMessage={onMessage} onExtend={onExtend} onRefresh={onRefresh} onConfig={onConfig} onManage={onManage}/>
 
 

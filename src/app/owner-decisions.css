@@ -1,0 +1,136 @@
+.workspace .owner-decision-trigger {
+  min-height: 44px;
+  padding-inline: 10px;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.owner-decision-count {
+  min-width: 1.25rem;
+  padding-inline: 4px;
+  border-radius: 5px;
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
+  text-align: center;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.owner-decision-mobile {
+  display: none;
+}
+
+.modal.owner-decision-review {
+  max-height: calc(100dvh - 24px);
+  overflow-wrap: anywhere;
+}
+
+.owner-decision-review .modal-heading {
+  margin-bottom: 14px;
+}
+
+.owner-decision-form {
+  display: grid;
+  gap: 12px;
+}
+
+.owner-decision-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: .875rem;
+  color: var(--color-on-surface-variant);
+}
+
+.owner-decision-meta strong {
+  color: var(--color-on-surface);
+}
+
+.owner-decision-question {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.owner-decision-proposal {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-block: 12px;
+  border-block: 1px solid var(--color-outline-variant);
+  font-size: .875rem;
+}
+
+.owner-decision-proposal > div {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 2px 8px;
+}
+
+.owner-decision-proposal dt {
+  color: var(--color-on-surface-variant);
+  font-weight: 600;
+}
+
+.owner-decision-proposal dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.owner-decision-note {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.owner-decision-form textarea {
+  min-height: 72px;
+}
+
+.owner-decision-review .modal-actions .button {
+  min-height: 44px;
+}
+
+@media (max-width: 839px) {
+  .topbar .owner-decision-trigger-label {
+    display: none;
+  }
+
+  .workspace .topbar:has(.owner-decision-trigger) .titanium-project-picker {
+    max-width: calc(100vw - 240px);
+  }
+
+  .workspace-chat .chat-workspace.is-conversation-open:has(> .owner-decision-mobile) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .workspace-chat .owner-decision-mobile {
+    display: flex;
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    padding: 4px 12px;
+    border-bottom: 1px solid var(--color-outline-variant);
+    background: var(--color-surface-container-low);
+  }
+}
+
+@media (max-width: 440px) {
+  .modal.owner-decision-review {
+    padding: 20px;
+  }
+
+  .owner-decision-proposal > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-decision-form textarea {
+    font-size: 1rem;
+  }
+
+  .owner-decision-actions .button-primary {
+    flex: 1 0 100%;
+  }
+}

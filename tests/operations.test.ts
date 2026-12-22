@@ -4,9 +4,9 @@ import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { maintainOwners, prepareOwnerRestore } from '../scripts/maintain';
 import { recoverOwner } from '../scripts/recover-owner';
-import { newCredential } from '../src/lib/agent-auth';
 import { idempotent } from '../src/lib/messaging';
 import { transaction } from '../src/lib/db';
+import { seedCredential } from './support/seed-credential';
 
 type OwnerFixture = { id: string; email: string; project: string; environment: string; oldPassword: string };
 type Pair = { conversation: string; dev: string; deploy: string };
@@ -73,8 +73,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('owner-scoped maintenance and re
   }
 
   async function authData(who: OwnerFixture, pair: Pair) {
-    const credential = newCredential();
-    await database.query('INSERT INTO bridge_credentials(id,agent_id,digest,expires_at) VALUES($1,$2,$3,now()+interval \'1 day\')', [credential.id, pair.dev, credential.digest]);
+    const credential = await seedCredential(database, pair.dev, 1);
     const session = randomUUID(), challenge = `2fa-${randomUUID()}`, attempt = `2fa-attempts-${challenge}`;
     await database.query('INSERT INTO "session"(id,"expiresAt",token,"createdAt","updatedAt","userId","bridgeMfaVerified") VALUES($1,now()+interval \'1 day\',$2,now(),now(),$3,true)', [session, randomUUID(), who.id]);
     for (const [identifier, value] of [[challenge, who.id], [attempt, '0']]) {

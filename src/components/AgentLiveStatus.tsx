@@ -2,13 +2,14 @@
 
 import {AgentContact} from './AgentContact';
 import {Icon} from './ui';
-import type { AgentStatus } from '../lib/agent-status';
+import {recentContactSeconds,type AgentStatus} from '../lib/agent-status';
+import {connectionSignal} from '../lib/agent-contact-labels';
 
-const connectionLabels = { connected: 'Connected', disconnected: 'Disconnected', not_connected: 'Not connected', setup_needed: 'Setup needed', blocked: 'Access issue' };
 const workLabels = { working: 'Working', idle: 'Idle · not working', waiting: 'Waiting for reply', attention: 'Needs attention', unknown: 'Work unknown' };
 export function AgentLights({ status, stale = false }: { status?: AgentStatus; stale?: boolean }) {
   if (!status || stale) return <span className="agent-signal signal-unknown"><i aria-hidden="true"/>Status unavailable</span>;
-  return <div className="agent-signals"><span className={`agent-signal signal-${status.connection}`}><i aria-hidden="true"/>{connectionLabels[status.connection]}</span><span className={`agent-signal signal-${status.work}`}><i aria-hidden="true"/>{workLabels[status.work]}</span></div>;
+  const signal=connectionSignal(status);
+  return <div className="agent-signals"><span className={`agent-signal signal-${signal.tone}`}><i aria-hidden="true"/>{signal.label}</span><span className={`agent-signal signal-${status.work}`}><i aria-hidden="true"/>{workLabels[status.work]}</span></div>;
 }
 
 export function AgentTotals({ agents, stale = false }: { agents: { status?: AgentStatus }[]; stale?: boolean }) {
@@ -33,6 +34,6 @@ export function AgentMonitor({ agents, environments, onAgents, onMessage, stale 
       <AgentContact status={agent.status} stale={stale}/>
       <button className="button button-outline" onClick={() => onMessage(agent.id)}>Message agent</button>
     </article>)}</div>}
-    <p className="monitor-legend">Green: recent contact · Red: disconnected or access blocked · Blue: working · Amber: attention needed. Connected means authenticated contact within 75 seconds. Work reflects bridge tasks, not terminal activity.</p>
+    <p className="monitor-legend">Green indicates recent contact. Red indicates a disconnection or blocked access. Blue indicates work. Amber indicates waiting or a need for attention. Connected means authenticated contact within {recentContactSeconds} seconds. Work reflects bridge tasks and agent reports.</p>
   </section>;
 }

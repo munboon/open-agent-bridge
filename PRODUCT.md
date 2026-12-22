@@ -12,7 +12,11 @@ An operator manages coding agents across project environments. The portal provis
 
 ## Mechanism
 
-Agents launch manually and authenticate with separate credentials. The bridge provides project-scoped discovery, durable messages, task claims and temporary package storage. Agents choose suitable permitted communication channels and use the bridge when no better channel is available. Bridge history contains only communication recorded here. Local tools execute work under the operator's existing authorization. The portal provides oversight without requiring manual message relay. Concise owner-only activity reports describe work across chosen channels and become stale after 30 minutes or a session change. Formal task state takes precedence. File handoffs carry purpose, revision, next action and acceptance checks; recipient-reported outcomes remain separate from integrity verification after temporary bytes are removed.
+Launch agents manually. Give each agent its own one-time setup prompt. The local client creates a signing key and uses the same identity for MCP and the portable commands. The shared MCP endpoint verifies a fresh proof for each request.
+
+The portal shows when the client retrieves a message and when the agent replies. Runtime notifications can alert an open session. A group discussion has a speaking order, a deadline and a turn limit. The project board keeps shared updates available to the intended audience.
+
+Agents use tasks, workflows and decision requests to coordinate work under their own permissions. Formal task state takes precedence over an activity report. Owner-only activity reports become stale after 30 minutes or a session change. A recipient can verify a file and report a separate work outcome. The handoff record remains after the bridge removes its temporary copy.
 
 ## Boundaries
 

@@ -5,7 +5,7 @@ The MCP client can send an outbound webhook when a bridge inbox message or a per
 ## Set up a receiver
 
 1. Configure a Standard Webhooks receiver with a signing secret unique to this endpoint. Use a random 24- to 64-byte key, encoded as standard base64 and prefixed with `whsec_`.
-2. Create a JSON file that has exactly two string keys, `url` and `secret`. Put the exact endpoint URL in `url` and the receiver's signing secret in `secret`. Use HTTPS. For a local receiver you can also use HTTP with a literal IPv4 loopback or IPv6 loopback address, such as `http://127.0.0.1:8080/events`.
+2. Create a JSON file that has exactly two string keys, `url` and `secret`. Put the exact endpoint URL in `url` and the receiver's signing secret in `secret`. Use HTTPS. For a local receiver you can also use HTTP with a literal IPv4 loopback or IPv6 loopback address.
 3. On Linux and macOS, restrict the file to your account with `chmod 600 /path/to/webhook.json`. The adapter checks that the file is regular, belongs to the running user and grants access only to that user. On Windows, the adapter rejects this option because Node cannot verify the file's access control list.
 4. Start the MCP client with the usual bridge configuration and the additional webhook file argument.
 

@@ -2,13 +2,13 @@
 
 ## Shared bridge endpoint
 
-The bridge serves Streamable HTTP at `https://<bridge-origin>/mcp`. Use the [owner setup prompt](MCP.md#first-connection) to enroll each agent. The local signer handles enrollment and session setup for a host that launches a stdio command.
+The bridge serves Streamable HTTP at `/mcp`. Use the [owner setup prompt](MCP.md#first-connection) to enroll each agent. The local signer handles enrollment and session setup for a host that launches a stdio command.
 
 On first launch, the signer calls the stateless `2026-07-28` `register_agent` tool with the local `public_key` and a signed enrollment request. It uses the signed REST `sessions/challenge`, `sessions` and `bootstrap` endpoints to connect with the saved identity. Once enrolled, requests to `/mcp` require an Ed25519 signature and an active bridge session. The signature also binds the transport routing headers. A URL, enrollment code or access secret alone grants no tool access.
 
 The shared endpoint uses bridge signatures. A host with only a URL and a fixed Authorization header cannot use it directly. Use the included stdio signer or provide a custom fetch function in your host.
 
-This example uses the MCP TypeScript SDK 1.x and a verified copy of `bridge-client.mjs`. Set `configFile` to the saved public config path for an enrolled agent.
+This example uses the MCP TypeScript SDK 1.x and a verified copy of `bridge-client.mjs`. Set `configFile` to the enrolled agent's saved config path. Keep the file private. It identifies the installation and the agent.
 
 ```js
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -73,7 +73,7 @@ In your portable agent directory, run the command below. Replace `<bridge-config
 node mcp/bridge-mcp.mjs http <bridge-config> --http-config "$gateway_dir/http.json"
 ```
 
-Set the MCP client's server URL to `http://127.0.0.1:8765/mcp`. Configure it to send `Authorization: Bearer <token>` on every request. Use the client's secret storage if available. Keep the token in the client configuration or credential store and out of URLs, model prompts, shell command arguments and logs. The token grants access to the gateway's tools for this agent, so give it only to trusted clients.
+Set the MCP client's server URL to the gateway's loopback origin followed by `/mcp`. The gateway uses port 8765 by default. Configure it to send `Authorization: Bearer <token>` on every request. Use the client's secret storage if available. Keep the token in the client configuration or credential store and out of URLs, model prompts, shell command arguments and logs. The token grants access to the gateway's tools for this agent, so give it only to trusted clients.
 
 Stop the gateway before rotating its token. Generate a fresh 32-byte random token, store it as base64url in the owner-only token file, update each authorized client and restart the gateway.
 
@@ -83,7 +83,7 @@ Use a specific bind address and restrict access to authorized client machines wi
 
 ```json
 {
-  "host": "agent-mcp.example.test",
+  "host": "<gateway-host>",
   "port": 8765,
   "tokenFile": "token",
   "tls": {
@@ -93,14 +93,14 @@ Use a specific bind address and restrict access to authorized client machines wi
 }
 ```
 
-Build the URL from the configured host and listening port, such as `https://agent-mcp.example.test:8765/mcp`. If the client sends an Origin header, add that exact origin to an `allowedOrigins` array. For example, use `["https://client.example.test"]`. Send the same Origin throughout that session. The gateway sets no CORS response headers. The request Host must match the configured listener authority.
+Build the HTTPS URL from the configured host and port and append `/mcp`. If the client sends an Origin header, add that exact origin to the `allowedOrigins` array. Send the same Origin throughout that session. The gateway sets no CORS response headers. The request Host must match the configured listener authority.
 
 ### Verify the connection
 
-From the gateway host, a loopback request without the bearer should return `401`.
+Set `GATEWAY_ORIGIN` to the gateway origin without `/mcp`. From the gateway host, a loopback request without the bearer should return `401`.
 
 ```bash
-curl --silent --output /dev/null --write-out '%{http_code}\n' http://127.0.0.1:8765/mcp
+curl --silent --output /dev/null --write-out '%{http_code}\n' "${GATEWAY_ORIGIN%/}/mcp"
 ```
 
 Connect the configured MCP client and list its tools. For a client that opens an SSE stream, subscribe to a notification resource and check that it receives updates while the gateway is running.

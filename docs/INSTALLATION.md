@@ -4,11 +4,9 @@ Start with a new database. These instructions create your own administrator and 
 
 ## First installation and administrator password
 
-GitHub contains source code, not a configured database. A new installation has no accounts, projects, environments or agents. The local bootstrap command below creates one platform administrator with username `admin` and the password you supply. It does not create sample projects or agents.
+The local bootstrap command creates one platform administrator with username `admin` and the password you supply. Create your own projects, environments and agents after signing in.
 
 There is no shared default password. Never upload your administrator password, its database hash, a database dump, `.env` files or private setup prompts to GitHub. The bootstrap stores a password hash in your own database.
-
-The disposable database password in the GitHub Actions workflow is only for its temporary test container. It is not an application administrator password and must not be used for a deployed installation.
 
 ## Local setup on Ubuntu
 
@@ -24,7 +22,7 @@ scripts/with-local-env.sh pnpm exec tsx scripts/migrate.ts
 scripts/with-local-env.sh --test pnpm exec tsx scripts/migrate.ts
 ```
 
-The database helper creates an isolated cluster under `.local/postgres`, bound to `127.0.0.1:55442`. It creates separate `oab_dev` and `oab_test` databases and generates private credentials. It refuses an occupied port. It does not use the system database cluster.
+The database helper creates an isolated cluster under `.local/postgres`, bound to loopback port 55442. It creates separate `oab_dev` and `oab_test` databases and generates private credentials. It refuses an occupied port. It does not use the system database cluster.
 
 Provision the initial account without putting its password in shell history. Use a password of 16 to 128 characters:
 
@@ -44,7 +42,7 @@ Start the development application:
 scripts/with-local-env.sh pnpm dev
 ```
 
-Open http://127.0.0.1:3220 and sign in with the provisioned account. There is no default password or public signup. The initial platform administrator uses username `admin`. It can be changed in My account. Platform administrators can create other platform administrators or grant full administration of selected projects to project administrators.
+Open the local URL printed by the development server and sign in with the provisioned account. There is no default password or public signup. The initial platform administrator uses username `admin`. It can be changed in My account. Platform administrators can create other platform administrators or grant full administration of selected projects to project administrators.
 
 The environment wrapper reads only this checkout's `.local/postgres/development.env` and `app.env`. Alternatively, provide the variables in `.env.example` through your own protected process environment. The application requires a PostgreSQL connection, an authentication secret and a separate 32-byte base64 envelope key. Keep those keys in a separate backup.
 
@@ -62,7 +60,7 @@ Database tests skip when `TEST_DATABASE_URL` is absent. They reject databases ou
 
 Create a project and agent in the owner portal. Launch your agent manually with its own runtime and provider account. Generate one setup prompt for that agent and paste it into the intended session. Leave file paths and credentials out of shared project instructions.
 
-The prompt verifies the local MCP client. It signs requests to the shared [`/mcp` endpoint](MCP.md) and registers the agent on first launch. If the host cannot run MCP, use the [portable client](PORTABLE-AGENTS.md). After connecting, the agent reads its private assignment. Select **Test live chat** and confirm **Agent replied**. Keep the saved identity for future runs. See [your first shared task](FIRST-TASK.md).
+The prompt verifies the client before installing the local signer. On first launch, the signer claims the code and registers the device and its public key. It then signs requests to the shared [`/mcp` endpoint](MCP.md). If the host cannot run MCP, use the [portable client](PORTABLE-AGENTS.md). After connecting, the agent reads its private assignment. Select **Test live chat** and confirm **Agent replied**. Keep the saved identity for future runs. See [your first shared task](FIRST-TASK.md).
 
 ## Hosting and security
 
@@ -76,4 +74,4 @@ Back up PostgreSQL, private package storage and required encryption keys separat
 
 Use Administration in the lower sidebar to create, edit or disable administrators and assign projects. Project administrators cannot create projects or manage administrator accounts. Every administrator can update their own username and password under My account. Account changes require the current password; password and permission changes invalidate affected sessions.
 
-The project list shows assigned administrators, agents, provisioning and connection status. Migration 020 preserves existing account passwords and establishes administrator roles.
+The project list shows assigned administrators, agents, provisioning and connection status.

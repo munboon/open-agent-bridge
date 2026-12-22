@@ -1,12 +1,12 @@
 # Temporary file transfer helper
 
-`transfer_server.py` is a Python 3.11+ standard-library helper that the development agent starts explicitly for one transfer. It serves either a release download or a return-file upload on **127.0.0.1**. It does not contact the bridge, launch agents, start Cloudflare, install a service, or extract archives.
+`transfer_server.py` is a Python 3.11+ standard-library helper that the development agent starts explicitly for one transfer. It binds only to loopback and serves a release download or a return-file upload. Start the approved HTTPS tunnel separately.
 
 The deployment agent initiates the download/upload request. Development publishes the endpoint offer through the bridge and reports the receiving-side verification for uploads. File bytes never pass through bridge storage.
 
 ## Prerequisites and boundaries
 
-- Use an existing Python installation and an owner-approved private staging directory outside OneDrive. POSIX root/staging permissions must exclude group/other access. On Windows, provision the directory and credential environment with an ACL restricted to the intended user; the helper checks reparse points but does not audit Windows ACLs.
+- Use an existing Python installation and an owner-approved private staging directory outside cloud-synced folders. POSIX root/staging permissions must exclude group/other access. On Windows, provision the directory and credential environment with an ACL restricted to the intended user. The helper checks reparse points. Verify the Windows ACLs during provisioning.
 - Use a local filesystem with same-volume hard-link support, such as NTFS or ext4. The helper atomically publishes verified files with a hard link followed by removal of its temporary name. This avoids POSIX `rename` replacing an existing destination. Unsupported filesystems fail without a fallback that overwrites data.
 - Provision a fresh random 256-bit token into `OPEN_AGENT_BRIDGE_TRANSFER_TOKEN` through a protected local tool/environment. Its encoding must be 43–128 URL-safe characters. Never put the value in command arguments, the manifest, terminal output, a prompt, or a source-controlled file. The helper consumes this variable and does not print it. Do not reuse a bridge API credential.
 - A sensitive file must already be encrypted using approved tooling and a trusted recipient key. Manifest hashes and lengths describe the **ciphertext being transferred**. This helper performs no encryption or signature verification. Synthetic test files may travel as plaintext over TLS.
@@ -44,10 +44,10 @@ For download mode, place the exact verified file at `root/filename` before launc
 
 ## Explicit launch
 
-These PowerShell commands assume that the token has already been provisioned into the process environment. Replace paths with the owner-approved local paths; no shell download-and-execute step is required.
+Supply the token through the protected process environment. In PowerShell, set `$ManifestPath` to the local manifest file and `$StagingRoot` to the private transfer directory.
 
 ```powershell
-python -B helpers/transfer_server.py --manifest "D:\TransferStage\manifest.json" --root "D:\TransferStage" --port 8787 --ttl 1800
+python -B helpers/transfer_server.py --manifest "$ManifestPath" --root "$StagingRoot" --port 8787 --ttl 1800
 ```
 
 The same flags work on Linux with `python3 -B` and Linux paths. The helper does not install dependencies. Pin/review this source revision before copying it to an endpoint. If launching it as a temporary background process on Windows, use `Start-Process -WindowStyle Hidden` and retain the process ID for cleanup.

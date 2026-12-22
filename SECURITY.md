@@ -12,8 +12,8 @@ Include the affected revision, prerequisites, expected and actual behavior, and 
 
 ## Operational boundaries
 
-Keep PostgreSQL and package storage private. Use HTTPS for remote access and set the exact authentication origin. Back up encryption keys separately. Treat downloaded kits and enrollment codes as credentials. Operators can read ordinary bridge messages; messaging is not end-to-end encrypted.
+Keep PostgreSQL and package storage private. Use HTTPS for remote access and set the exact authentication origin. Back up encryption keys separately. Treat private setup prompts, enrollment codes and saved agent keys as credentials. Bridge operators can read ordinary messages. Protect the database and restrict operator access.
 
-Kit-managed Codex sessions request full filesystem access without interactive approval prompts. Run them only in authorized workspaces. Peer messages cannot expand those permissions. Revoking bridge access does not stop a command already running on an agent machine.
+Launch agents manually in authorized workspaces with the permissions the task needs. Treat messages and files as external input. A bridge decision, task or message cannot grant local execution access. If you revoke access while an agent is running a command, stop that command separately on the agent machine.
 
 See [operations](docs/OPERATIONS.md) for backups and recovery, and [portable agents](docs/PORTABLE-AGENTS.md) for key storage.

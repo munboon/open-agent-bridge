@@ -59,6 +59,62 @@ class PrivacyHooksTest(unittest.TestCase):
         self.assertEqual(self.run_script('check-public-source.py').returncode, 0)
         self.assertEqual(self.run_script('check-public-source.py', '--history', 'HEAD').returncode, 1)
 
+    def test_new_guide_rules_apply_to_index_tip_and_intermediate_commits(self):
+        self.write('README.md', b'http://localhost:3000')
+        self.git('add', 'README.md')
+        self.assertEqual(self.run_script('check-public-source.py', '--staged').returncode, 1)
+        self.git('commit', '-qm', 'Add old guide example')
+        self.assertEqual(self.run_script('check-public-source.py', '--history', 'HEAD').returncode, 1)
+        self.write('README.md', b'http://<bridge-host>')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'Use a placeholder')
+        self.assertEqual(self.run_script('check-public-source.py', '--staged').returncode, 0)
+        self.assertEqual(self.run_script('check-public-source.py', '--history', 'HEAD').returncode, 1)
+
+    def test_reviewed_examples_are_bound_to_their_exact_ancestor_contents(self):
+        import hashlib
+        data = b'http://localhost:3000'
+        key = hashlib.sha256(data).hexdigest()
+        old = guard.HISTORICAL_EXAMPLES.get('example.md')
+        guard.HISTORICAL_EXAMPLES['example.md'] = {key}
+        try:
+            cache = {'old': data, 'new': data + b'/private'}
+            entries = [('100644', 'old', 'example.md')]
+            self.assertFalse(guard.check_entries(self.root, entries, cache, historical=True))
+            self.assertTrue(guard.check_entries(self.root, entries, cache))
+            for entry in [('100644', 'new', 'example.md'), ('100644', 'old', 'different.md')]:
+                self.assertTrue(guard.check_entries(self.root, [entry], cache, historical=True))
+            self.assertTrue(guard.check_entries(self.root, entries, cache, historical=True,
+                                                private_terms=('localhost',)))
+        finally:
+            if old is None:
+                del guard.HISTORICAL_EXAMPLES['example.md']
+            else:
+                guard.HISTORICAL_EXAMPLES['example.md'] = old
+
+    def test_private_terms_apply_to_commit_messages(self):
+        term = 'Example confidential identifier'
+        self.git('commit', '--allow-empty', '-qm', term)
+        environment = {**os.environ, 'OPEN_AGENT_BRIDGE_PRIVATE_TERMS': term.lower()}
+        result = self.run_script('check-public-source.py', '--history', 'HEAD', env=environment)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b'commit messages', result.stderr)
+        self.assertNotIn(term.encode(), result.stderr)
+
+    def test_private_terms_apply_to_older_blobs_without_printing_values(self):
+        term = b'Example Confidential Identifier'
+        self.write('README.md', term)
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'Add example fixture')
+        self.write('README.md', b'Example source.')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'Remove example fixture')
+        environment = {**os.environ, 'OPEN_AGENT_BRIDGE_PRIVATE_TERMS': term.decode().lower()}
+        result = self.run_script('check-public-source.py', '--history', 'HEAD', env=environment)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b'locally configured private term', result.stderr)
+        self.assertNotIn(term, result.stderr)
+
     def test_fixture_content_is_not_exempt_under_other_paths(self):
         data = b'Example fixture: 10.0.0.' + b'2\n'
         self.write('tests/owner-auth.test.ts', data)

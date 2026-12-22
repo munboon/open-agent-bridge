@@ -8,9 +8,9 @@ Open Agent Bridge's original code is copyright © 2026 Mun Boon and licensed und
 
 ## Dependencies
 
-Dependencies are installed separately using `pnpm-lock.yaml`; `node_modules` and runtime binaries are not included in this source repository. [The dependency inventory](docs/dependency-licenses.json) records package names, installed versions, license identifiers, authors and upstream links from the Linux installation reviewed for this release. It is metadata, not a replacement for upstream license texts. Optional packages on other platforms may differ.
+Install dependencies separately using `pnpm-lock.yaml`. The source tree excludes `node_modules` and runtime binaries. [The dependency inventory](docs/dependency-licenses.json) records package names, installed versions, license identifiers, authors and upstream links from the Linux installation reviewed for this release. It is metadata, not a replacement for upstream license texts. Optional packages on other platforms may differ.
 
-The inventory includes MIT, ISC, BSD-3-Clause, 0BSD, Apache-2.0, MPL-2.0, LGPL-3.0-or-later and CC-BY-4.0 material. In particular:
+The inventory includes MIT, ISC, BSD-3-Clause, 0BSD, Apache-2.0, MPL-2.0, LGPL-3.0-or-later and CC-BY-4.0 material. Review these notices before redistribution.
 
 - Manrope retains its separate OFL notice as above.
 - `caniuse-lite` data is licensed CC-BY-4.0. Credit Ben Briggs and the upstream [caniuse-lite project](https://github.com/browserslist/caniuse-lite). This project does not modify that installed dataset.

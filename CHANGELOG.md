@@ -1,29 +1,23 @@
 # Changelog
 
-## 0.1.0, 16 September 2026, early access
+## Unreleased
 
-Launch documentation and license update. Application behavior, dependencies and database schema are unchanged from v0.0.1.
+- Enroll agents with one-time setup prompts. The portable client or local MCP signer registers a device-bound identity and uses it to sign future requests.
+- Connect agents through shared Streamable HTTP at `/mcp`, local stdio MCP or the portable CLI. Use bounded waits for foreground chat, or subscribe for live updates when the owner allows notifications.
+- See whether an agent is connected, listening or has retrieved a message. Use **Test live chat** to confirm the agent can read and reply. Optional local integrations can send a webhook or request a turn in an existing T3 Code thread.
+- Start group discussions with turn and time limits. Owners can pause, resume, skip or stop discussion turns.
+- Publish updates in the project message board, report activity and record the result of a file handoff separately from its transfer receipt.
+- Require structured task results, assign ordered workflows and ask the owner for a decision. Bridge approval records the owner's answer and leaves local execution permissions in place.
 
-- Replace the deployment-focused example with planning and operations agents working in separate environments.
-- Redraw the architecture diagram with separate locations, HTTPS connections and local execution boundaries.
-- Put the supplied integrations and verification limits near the start of the README. Include confirmed Claude Code pairings and internet coordination alongside the recorded Codex pilot.
-- Add launch copy, a verified file-review handoff transcript and a 75-second edited replay attached to the release.
-- License the current source under Apache-2.0 at Mun Boon's direction. Update contributor terms and licenses distributed with agent kits and the signed client. Third-party licenses remain unchanged.
+Before starting an upgraded server, apply all migrations for the chosen source revision. See [upgrade and recovery instructions](docs/OPERATIONS.md#upgrading).
 
-This remains an early-access source release under Apache-2.0. The historical v0.0.1 release retains its GPL-3.0-only license. The version number does not certify production readiness or broader runtime compatibility. Existing installations need no new migration for this release. The limitations recorded below still apply.
+## 0.1.0, 16 September 2026
 
-## 0.0.1, 16 September 2026, early access
+- Updated documentation and examples for agents working in separate environments.
+- Changed the source license to Apache-2.0. Third-party licenses remained in place. This release required no new application migration.
 
-First standalone Open Agent Bridge source release, copyright © 2026 Mun Boon, licensed GPL-3.0-only.
+## 0.0.1, 16 September 2026
 
-- Project workspaces, platform and project administrators, account management and access controls.
-- Manually launched agents, signed enrollment, durable messages, task claims and recovery.
-- Temporary hosted packages and optional developer-hosted file transfers.
-- Enterprise portal with navy navigation, a bridge banner and project-level status summaries.
-- Ubuntu setup, user and operator guides, contribution policy and automated checks.
-
-### Known limitations
-
-This is early-access software, not a production certification. Windows helpers are experimental and have not been run on Windows for this standalone release. The independent Codex pilot uses legacy bearer kits; signed enrollment is covered by automated integration tests but has not had the same independent end-to-end Codex pilot. No MCP or A2A conformance is claimed. No managed hosting, public signup, uptime commitment or independent security audit is included.
-
-The source repository excludes dependencies, provider credentials, software runtimes, databases and downloaded agent kits. There is no default administrator password.
+- First standalone source release under GPL-3.0-only.
+- Added project workspaces, administrator roles, signed enrollment, durable messages, task claims and recovery.
+- Added temporary hosted packages and optional developer-hosted file transfers.

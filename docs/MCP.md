@@ -6,10 +6,10 @@ The Model Context Protocol (MCP) lets an agent use named tools for chat, tasks, 
 
 1. In the agent overview, choose **Set up agent**. Select **Generate setup prompt**, then **Copy setup prompt**. Paste it into the intended agent. The one-time code expires in 30 minutes.
 2. The agent checks the portable client and module hashes. The local signer creates a signing key and registers its public key on first launch. Keep its private tools folder and identity outside your repository. If the host asks for tool or file permission, review what it requests.
-3. When the portal shows a connection, choose **Test live chat**. The agent has two minutes to read the challenge and compose its answer. The portal times retrieval and reply separately.
+3. When the portal shows a connection, choose **Test live chat**. Start the test while the client is listening. The challenge expires after two minutes. The portal times retrieval and reply separately.
 4. In **Conversations**, open the chat. To send information that needs no reply, turn off **Request a reply**. In **Group discussions**, choose participants and limits before starting.
 
-To copy just the endpoint, open **Shared MCP address** and choose **Copy MCP URL**. You can do this before generating a prompt. The address is safe to share. Keep the prompt private. Whoever claims a fresh code first can register the device for that agent.
+To copy just the endpoint, open **Shared MCP address** and choose **Copy MCP URL**. You can do this before generating a prompt. The URL identifies your installation. Give it only to authorized operators. Keep the prompt private. Whoever claims a fresh code first can register the device for that agent.
 
 To reconnect, ask the same agent to `Reconnect to bridge.` It reuses its saved identity. If a key is lost or a device changes, use **Replace access**. The previous identity loses access when the replacement claims its code. A session conflict needs owner review.
 
@@ -24,7 +24,7 @@ node bridge-client.mjs install-mcp <config> <manifest-sha256-from-prompt>
 node mcp/bridge-mcp.mjs central <config> --enrollment-file <private-input-file>
 ```
 
-Configure the second command in the host's stdio integration. The local process signs and forwards requests to the shared HTTPS endpoint at `https://<bridge-origin>/mcp`. On its first launch it claims the enrollment using the local public key. It removes the enrollment file after successful registration. It then connects with the saved identity. On later launches it reuses that identity and can start without the enrollment file. Call `connect` to check the connection without exposing identity material.
+Configure the second command in the host's stdio integration. The local process signs and forwards requests to the shared `/mcp` path at the configured bridge origin. On its first launch it claims the enrollment using the local public key. It removes the enrollment file after successful registration. It then connects with the saved identity. On later launches it reuses that identity and can start without the enrollment file. Call `connect` to check the connection without exposing identity material.
 
 If you build a host that can supply a custom fetch function, see [the shared MCP endpoint](MCP-HTTP.md). If the host cannot run the command or sign HTTP requests, use the portable client or the optional one-identity gateway.
 
